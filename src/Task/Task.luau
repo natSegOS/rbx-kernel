@@ -1,9 +1,12 @@
 --!strict
 
+local Scheduler = require(script.Parent.Scheduler)
+
 local Combinators = require(script._Combinators)
 local Constructors = require(script._Constructors)
 local Records = require(script._Records)
 local Types = require(script._Types)
+local Validation = require(script._Validation)
 
 export type Status = Types.Status
 export type CancellationReason = Types.CancellationReason
@@ -52,7 +55,32 @@ Task.Reason = Records.Reason
 Task.Backoff = Records.Backoff
 
 function Task.Start<Value>(taskBody: (Types.Token) -> Value, options: Types.TaskOptions?): Types.Task<Value>
-	return Constructors.Start(taskBody, options)
+	Validation.ensureValueIsFunction(taskBody, "Task.Start: fn must be a function")
+
+	local taskName = Records.ValidateTaskOptions(options, "Task.Start")
+	local task, taskRecord = Records.CreatePendingTaskRecord(taskName)
+
+	Scheduler.Defer(function()
+		if taskRecord.Status ~= Records.Status.Pending then
+			return
+		end
+
+		local bodySucceeded, bodyResult = pcall(function()
+			return taskBody(taskRecord.Token)
+		end)
+
+		if taskRecord.Status ~= Records.Status.Pending then
+			return
+		end
+
+		if bodySucceeded then
+			Records.SettlePendingTask(taskRecord, Records.Status.Fulfilled, bodyResult)
+		else
+			Records.SettlePendingTask(taskRecord, Records.Status.Errored, bodyResult)
+		end
+	end)
+
+	return task :: Types.Task<Value>
 end
 
 function Task.Delay<Value>(seconds: number, delayedCallback: (() -> Value)?): Types.Task<Value?>
@@ -64,15 +92,21 @@ function Task.Sleep(seconds: number, token: Types.Token?): (boolean, string?)
 end
 
 function Task.Resolved<Value>(value: Value): Types.Task<Value>
-	return Constructors.Resolved(value)
+	local task, taskRecord = Records.CreatePendingTaskRecord(nil)
+	Records.SettlePendingTask(taskRecord, Records.Status.Fulfilled, value)
+	return task :: Types.Task<Value>
 end
 
 function Task.Rejected(errorValue: unknown): Types.Task<never>
-	return Constructors.Rejected(errorValue)
+	local task, taskRecord = Records.CreatePendingTaskRecord(nil)
+	Records.SettlePendingTask(taskRecord, Records.Status.Errored, errorValue)
+	return task :: Types.Task<never>
 end
 
 function Task.Cancelled(reason: string?): Types.Task<never>
-	return Constructors.Cancelled(reason)
+	local task, taskRecord = Records.CreatePendingTaskRecord(nil)
+	Records.SettlePendingTask(taskRecord, Records.Status.Cancelled, reason or Records.Reason.User)
+	return task :: Types.Task<never>
 end
 
 function Task.All<Value>(tasks: { Types.Task<Value> }): Types.Task<{ Value }>
