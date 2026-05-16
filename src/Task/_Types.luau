@@ -30,7 +30,7 @@ export type Task<Value> = {
 }
 
 export type TaskGroup = {
-	Add: (self: TaskGroup, task: Task<unknown>) -> TaskGroup,
+	Add: <Value>(self: TaskGroup, task: Task<Value>) -> TaskGroup,
 	CancelAll: (self: TaskGroup, reason: string?) -> (),
 	Destroy: (self: TaskGroup, reason: string?) -> (),
 	Size: (self: TaskGroup) -> number,
