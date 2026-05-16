@@ -1,7 +1,5 @@
 --!strict
 
-local Store = {}
-
 local Factories = require(script._Factories)
 local History = require(script._History)
 local InstanceMethods = require(script._InstanceMethods)
@@ -9,6 +7,7 @@ local Records = require(script._Records)
 local Snapshots = require(script._Snapshots)
 local Transactions = require(script._Transactions)
 local Types = require(script._Types)
+local Validation = require(script._Validation)
 
 export type ReadableStore<Value> = Types.ReadableStore<Value>
 export type WritableStore<Value> = Types.WritableStore<Value>
@@ -19,15 +18,36 @@ export type RestoreOptions = Types.RestoreOptions
 export type Snapshot = Types.Snapshot
 export type History<Value> = Types.History<Value>
 
+local Store = {}
+
 Records.UseInstanceMethods(InstanceMethods)
 
-
 function Store.Value<Value>(initialValue: Value, options: ValueOptions<Value>?): WritableStore<Value>
-	return Factories.Value(initialValue, options)
+	local valueOptions = Validation.GetValidatedValueOptions("Store.Value", options)
+
+	Validation.EnsureNameCanBeRegistered("Store.Value", valueOptions.Name, valueOptions.ReplaceName)
+
+	local storeHandle = Records.CreateStoreHandle("value")
+	local storeRecord = Records.GetRequiredStoreRecord(storeHandle, "Store.Value: failed to create store")
+
+	storeRecord.Value = initialValue
+	storeRecord.Name = valueOptions.Name
+	storeRecord.Equals = valueOptions.Equals
+
+	if valueOptions.Name ~= nil then
+		Records.RegisterNamedStore(valueOptions.Name, storeHandle)
+	end
+
+	return storeHandle :: WritableStore<Value>
 end
 
 function Store.Const<Value>(value: Value): ReadableStore<Value>
-	return Factories.Const(value)
+	local storeHandle = Records.CreateStoreHandle("const")
+	local storeRecord = Records.GetRequiredStoreRecord(storeHandle, "Store.Const: failed to create store")
+
+	storeRecord.Value = value
+
+	return storeHandle :: ReadableStore<Value>
 end
 
 function Store.Derive<Value>(
@@ -90,6 +110,4 @@ function Store.History<Value>(store: WritableStore<Value>, limit: number?): Hist
 	return History.Create(store, limit)
 end
 
-
 return table.freeze(Store)
-
