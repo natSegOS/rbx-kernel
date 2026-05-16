@@ -17,7 +17,6 @@ local KernelRootPrefix: string = (function(): string
 	return string.sub(ErrorHandlerModuleSource, 1, lastDotPosition)
 end)()
 
-
 export type NoErrorSentinel = typeof(NoErrorSentinel)
 export type ReportedError = unknown
 
@@ -41,7 +40,7 @@ export type ErrorInfo = {
 export type Reporter = (errorInfo: ErrorInfo) -> ()
 
 export type UsageErrorOptions = {
-	StartingStackLevel: number?,
+	StartingStackOffset: number?,
 	IgnoredSourcePrefixes: { string }?,
 }
 
@@ -74,9 +73,6 @@ export type ErrorHandlerModule = {
 
 local ErrorHandler = {} :: ErrorHandlerModule
 
-
--- ── Enum table ────────────────────────────────────────────────────────────────
-
 local throwPolicy: "Throw" = "Throw"
 local warnPolicy: "Warn" = "Warn"
 local swallowPolicy: "Swallow" = "Swallow"
@@ -89,22 +85,13 @@ local Policy: PolicySet = table.freeze({
 	Collect = collectPolicy,
 })
 
-
--- ── Active state ──────────────────────────────────────────────────────────────
-
 local activePolicy: Policy = Policy.Throw
 local activeReporter: Reporter? = nil
 local collectedErrorInfoList: { ErrorInfo } = {}
 local reporterIsCurrentlyHandlingAnError = false
 
-
--- ── Public state ──────────────────────────────────────────────────────────────
-
 ErrorHandler.Policy = Policy
 ErrorHandler.NoError = NoErrorSentinel
-
-
--- ── Policy ────────────────────────────────────────────────────────────────────
 
 function ErrorHandler.SetPolicy(policy: Policy): ()
 	activePolicy = getValidatedPolicy(policy, "ErrorHandler.SetPolicy")
@@ -114,9 +101,6 @@ function ErrorHandler.GetPolicy(): Policy
 	return activePolicy
 end
 
-
--- ── Reporter ──────────────────────────────────────────────────────────────────
-
 function ErrorHandler.SetReporter(reporter: Reporter?): ()
 	activeReporter = getValidatedReporter(reporter)
 end
@@ -124,9 +108,6 @@ end
 function ErrorHandler.GetReporter(): Reporter?
 	return activeReporter
 end
-
-
--- ── Report and protect ────────────────────────────────────────────────────────
 
 function ErrorHandler.Report(errorInfo: ErrorInfo, policy: Policy?): ()
 	local validatedErrorInfo = getValidatedErrorInfo(errorInfo)
@@ -162,22 +143,18 @@ function ErrorHandler.Protect<Result>(
 	return false, nil, callbackResultOrError
 end
 
-
--- ── Usage error raiser ────────────────────────────────────────────────────────
-
 function ErrorHandler.RaiseUsageError(message: string, options: UsageErrorOptions?): never
-	local startingStackLevel = getValidatedStartingStackLevel(options)
+	local directCallerOfRaiseUsageErrorStackLevel = 2
+	local startingStackOffset = getValidatedStartingStackOffset(options)
+	local firstStackLevelToInspect = directCallerOfRaiseUsageErrorStackLevel + startingStackOffset
 	local ignoredSourcePrefixes = getValidatedIgnoredSourcePrefixes(options)
 	local usageErrorStackLevel = getStackLevelForFirstCallerOutsideIgnoredSources(
-		startingStackLevel,
+		firstStackLevelToInspect,
 		ignoredSourcePrefixes
 	)
 
 	error(message, usageErrorStackLevel)
 end
-
-
--- ── Collected errors ──────────────────────────────────────────────────────────
 
 function ErrorHandler.TakeCollected(): { ErrorInfo }
 	local collectedErrorInfoSnapshotList = collectedErrorInfoList
@@ -189,9 +166,6 @@ end
 function ErrorHandler.ClearCollected(): ()
 	collectedErrorInfoList = {}
 end
-
-
--- ── Internal: usage error for ErrorHandler's own validation ──────────────────
 
 function raiseErrorHandlerUsageError(message: string): never
 	error(message, getErrorLevelForFirstCallerOutsideErrorHandlerModule())
@@ -216,21 +190,21 @@ function getErrorLevelForFirstCallerOutsideErrorHandlerModule(): number
 	return firstStackLevelOutsideThisHelper
 end
 
-function getValidatedStartingStackLevel(options: UsageErrorOptions?): number
-	if options == nil or options.StartingStackLevel == nil then
-		return 3
+function getValidatedStartingStackOffset(options: UsageErrorOptions?): number
+	if options == nil or options.StartingStackOffset == nil then
+		return 0
 	end
 
-	local startingStackLevel = options.StartingStackLevel
+	local startingStackOffset = options.StartingStackOffset
 
-	if typeof(startingStackLevel) == "number"
-		and startingStackLevel >= 1
-		and startingStackLevel % 1 == 0
+	if typeof(startingStackOffset) == "number"
+		and startingStackOffset >= 0
+		and startingStackOffset % 1 == 0
 	then
-		return startingStackLevel
+		return startingStackOffset
 	end
 
-	return raiseErrorHandlerUsageError("ErrorHandler.RaiseUsageError: StartingStackLevel must be a positive integer or nil")
+	return raiseErrorHandlerUsageError("ErrorHandler.RaiseUsageError: StartingStackOffset must be a non-negative integer or nil")
 end
 
 function getValidatedIgnoredSourcePrefixes(options: UsageErrorOptions?): { string }
@@ -283,9 +257,6 @@ function sourceMatchesAnyIgnoredPrefix(source: string, ignoredSourcePrefixes: { 
 
 	return false
 end
-
-
--- ── Argument validation ───────────────────────────────────────────────────────
 
 function getValidatedPolicy(untrustedPolicy: unknown, usageErrorPrefix: string): Policy
 	if untrustedPolicy == Policy.Throw then
@@ -409,9 +380,6 @@ function getValidatedReportedError(errorInfoTable: { [string]: unknown }): Repor
 	return reportedError
 end
 
-
--- ── Error formatting ──────────────────────────────────────────────────────────
-
 function createErrorInfoSnapshot(errorInfo: ErrorInfo): ErrorInfo
 	return {
 		Module = errorInfo.Module,
@@ -446,9 +414,6 @@ function createReadableErrorMessage(errorInfo: ErrorInfo): string
 	return `{createReadableErrorLocation(errorInfo)}: {createReadableErrorReason(errorInfo)}`
 end
 
-
--- ── Reporter invocation ───────────────────────────────────────────────────────
-
 function reporterCallSucceeded(reporter: Reporter, errorInfo: ErrorInfo): (boolean, unknown?)
 	local reporterSucceeded, reporterError = pcall(function()
 		reporter(errorInfo)
@@ -470,8 +435,7 @@ function callActiveReporterWithoutAllowingRecursiveReporterFailures(errorInfo: E
 
 	reporterIsCurrentlyHandlingAnError = true
 
-	local reporterSucceeded, reporterError =
-		reporterCallSucceeded(reporter, createErrorInfoSnapshot(errorInfo))
+	local reporterSucceeded, reporterError = reporterCallSucceeded(reporter, createErrorInfoSnapshot(errorInfo))
 
 	reporterIsCurrentlyHandlingAnError = false
 
@@ -503,6 +467,5 @@ end
 function raiseReportedErrorUsingBestAvailableCallerLocation(errorInfo: ErrorInfo): never
 	error(createReadableErrorMessage(errorInfo), getErrorLevelForFirstCallerOutsideErrorHandlerModule())
 end
-
 
 return table.freeze(ErrorHandler)
