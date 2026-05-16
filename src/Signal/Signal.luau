@@ -10,7 +10,6 @@ local Replay = require(script._Replay)
 local Types = require(script._Types)
 local Validation = require(script._Validation)
 
-
 export type ReplayPolicy = Types.ReplayPolicy
 export type ReplayPolicySet = Types.ReplayPolicySet
 export type ThrottleOptions = Types.ThrottleOptions
@@ -21,14 +20,10 @@ export type ReadableSignal<Value> = Types.ReadableSignal<Value>
 export type Signal<Value> = Types.Signal<Value>
 export type SignalModule = Types.SignalModule
 
-
 type ListenerEntry = Types.ListenerEntry
 type WaiterEntry = Types.WaiterEntry
 type SignalRecord = Types.SignalRecord
 type SignalMethods = Types.SignalMethods
-
-
--- ── Enum ──────────────────────────────────────────────────────────────────────
 
 local countReplayPolicy: "Count" = "Count"
 local timeReplayPolicy: "Time" = "Time"
@@ -38,158 +33,10 @@ local replayPolicyEnum: ReplayPolicySet = table.freeze({
 	Time = timeReplayPolicy,
 })
 
-
--- ── Module state ──────────────────────────────────────────────────────────────
-
 local Signal = {} :: SignalModule
 local signalMethods: SignalMethods = {}
 
 Signal.ReplayPolicy = replayPolicyEnum
-
-
--- ── Core helpers ──────────────────────────────────────────────────────────────
-
-function disconnectAllListeners(signalRecord: SignalRecord): ()
-	for _, listenerEntry in signalRecord.Listeners do
-		listenerEntry.Connected = false
-	end
-
-	if signalRecord.FireDepth == 0 then
-		table.clear(signalRecord.Listeners)
-	end
-end
-
-function resumeWaiterWithPayload(waiterThread: thread, payload: unknown): ()
-	Scheduler.Defer(function()
-		coroutine.resume(waiterThread, true, payload)
-	end)
-end
-
-function resumeWaiterWithDestroyedError(waiterThread: thread): ()
-	Scheduler.Defer(function()
-		coroutine.resume(waiterThread, false, nil)
-	end)
-end
-
-function runSignalCleanupCallbacks(signalRecord: SignalRecord): ()
-	local cleanupCallbacks = table.clone(signalRecord.CleanupCallbacks)
-	table.clear(signalRecord.CleanupCallbacks)
-
-	for _, cleanupCallback in cleanupCallbacks do
-		ErrorHandler.Protect(cleanupCallback, "Signal", "Cleanup")
-	end
-end
-
-
--- ── Timers ────────────────────────────────────────────────────────────────────
-
-function createSignalThatFiresOnceAfterDelay(seconds: number): BaseReadableSignal<nil>
-	local delaySeconds = Validation.ensureNonNegativeSeconds(seconds, "Signal.After: seconds must be non-negative")
-	local signal = Signal.New()
-
-	local timerHandle = Scheduler.Delay(delaySeconds, function()
-		local signalRecord = Records.getSignalRecord(signal)
-
-		if signalRecord == nil or signalRecord.Destroyed then
-			return
-		end
-
-		signal:Fire(nil)
-		signal:Destroy()
-	end)
-
-	Records.attachTimerHandle(signal, timerHandle)
-
-	return signal
-end
-
-function createSignalThatFiresEveryInterval(seconds: number): BaseReadableSignal<nil>
-	local intervalSeconds = Validation.ensurePositiveSeconds(seconds, "Signal.Every: seconds must be positive")
-	local signal = Signal.New()
-	local signalRecord = Records.getSignalRecord(signal)
-
-	local function scheduleNextTick(): ()
-		local timerHandle = Scheduler.Delay(intervalSeconds, function()
-			local currentRecord = Records.getSignalRecord(signal)
-
-			if currentRecord == nil or currentRecord.Destroyed then
-				return
-			end
-
-			signal:Fire(nil)
-
-			if not currentRecord.Destroyed then
-				table.clear(currentRecord.TimerHandles)
-				scheduleNextTick()
-			end
-		end)
-
-		if signalRecord ~= nil then
-			table.clear(signalRecord.TimerHandles)
-			table.insert(signalRecord.TimerHandles, timerHandle)
-		end
-	end
-
-	scheduleNextTick()
-
-	return signal
-end
-
-
--- ── Roblox bridge ─────────────────────────────────────────────────────────────
-
-function createSignalFromRobloxSignal<Value>(
-	robloxSignal: RBXScriptSignal,
-	mapper: ((...any) -> Value)?
-): BaseReadableSignal<Value | { any }>
-	if typeof(robloxSignal) ~= "RBXScriptSignal" then
-		ErrorHandler.RaiseUsageError("Signal.FromRoblox: expected RBXScriptSignal")
-	end
-
-	if mapper ~= nil and typeof(mapper) ~= "function" then
-		ErrorHandler.RaiseUsageError("Signal.FromRoblox: mapper must be a function or nil")
-	end
-
-	local signal = Signal.New()
-
-	local robloxConnection = (robloxSignal :: any):Connect(function(...)
-		local signalRecord = Records.getSignalRecord(signal)
-
-		if signalRecord == nil or signalRecord.Destroyed then
-			return
-		end
-
-		local payload: Value | { any } = table.pack(...)
-
-		if mapper ~= nil then
-			local packedArguments = table.pack(...)
-			local mapperSucceeded, mappedPayload = ErrorHandler.Protect(
-				mapper,
-				"Signal",
-				"FromRoblox",
-				nil,
-				table.unpack(packedArguments, 1, packedArguments.n)
-			)
-
-			if not mapperSucceeded then
-				return
-			end
-
-			payload = mappedPayload :: Value
-		end
-
-		signal:Fire(payload)
-	end)
-
-	Records.attachCleanupCallback(signal, function()
-		robloxConnection:Disconnect()
-	end)
-
-	return signal
-end
-
-
--- ── Factory ───────────────────────────────────────────────────────────────────
 
 function Signal.New<Value>(): Signal<Value>
 	return Records.createSignalHandle(signalMethods, false) :: Signal<Value>
@@ -240,9 +87,6 @@ function Signal.Sequence<Value>(
 ): BaseReadableSignal<SequenceResult>
 	return Combinators.sequenceSignals(Signal, signals, options) :: BaseReadableSignal<SequenceResult>
 end
-
-
--- ── Instance methods ──────────────────────────────────────────────────────────
 
 function defineCoreInstanceMethods(methods: SignalMethods): ()
 	function methods:Connect(listener: (unknown) -> ()): unknown
@@ -419,12 +263,141 @@ function defineCoreInstanceMethods(methods: SignalMethods): ()
 	end
 end
 
+function disconnectAllListeners(signalRecord: SignalRecord): ()
+	for _, listenerEntry in signalRecord.Listeners do
+		listenerEntry.Connected = false
+	end
 
--- ── Method registration ───────────────────────────────────────────────────────
+	if signalRecord.FireDepth == 0 then
+		table.clear(signalRecord.Listeners)
+	end
+end
+
+function resumeWaiterWithPayload(waiterThread: thread, payload: unknown): ()
+	Scheduler.Defer(function()
+		coroutine.resume(waiterThread, true, payload)
+	end)
+end
+
+function resumeWaiterWithDestroyedError(waiterThread: thread): ()
+	Scheduler.Defer(function()
+		coroutine.resume(waiterThread, false, nil)
+	end)
+end
+
+function runSignalCleanupCallbacks(signalRecord: SignalRecord): ()
+	local cleanupCallbacks = table.clone(signalRecord.CleanupCallbacks)
+	table.clear(signalRecord.CleanupCallbacks)
+
+	for _, cleanupCallback in cleanupCallbacks do
+		ErrorHandler.Protect(cleanupCallback, "Signal", "Cleanup")
+	end
+end
+
+function createSignalThatFiresOnceAfterDelay(seconds: number): BaseReadableSignal<nil>
+	local delaySeconds = Validation.ensureNonNegativeSeconds(seconds, "Signal.After: seconds must be non-negative")
+	local signal = Signal.New()
+
+	local timerHandle = Scheduler.Delay(delaySeconds, function()
+		local signalRecord = Records.getSignalRecord(signal)
+
+		if signalRecord == nil or signalRecord.Destroyed then
+			return
+		end
+
+		signal:Fire(nil)
+		signal:Destroy()
+	end)
+
+	Records.attachTimerHandle(signal, timerHandle)
+
+	return signal
+end
+
+function createSignalThatFiresEveryInterval(seconds: number): BaseReadableSignal<nil>
+	local intervalSeconds = Validation.ensurePositiveSeconds(seconds, "Signal.Every: seconds must be positive")
+	local signal = Signal.New()
+	local signalRecord = Records.getSignalRecord(signal)
+
+	local function scheduleNextTick(): ()
+		local timerHandle = Scheduler.Delay(intervalSeconds, function()
+			local currentRecord = Records.getSignalRecord(signal)
+
+			if currentRecord == nil or currentRecord.Destroyed then
+				return
+			end
+
+			signal:Fire(nil)
+
+			if not currentRecord.Destroyed then
+				table.clear(currentRecord.TimerHandles)
+				scheduleNextTick()
+			end
+		end)
+
+		if signalRecord ~= nil then
+			table.clear(signalRecord.TimerHandles)
+			table.insert(signalRecord.TimerHandles, timerHandle)
+		end
+	end
+
+	scheduleNextTick()
+
+	return signal
+end
+
+function createSignalFromRobloxSignal<Value>(
+	robloxSignal: RBXScriptSignal,
+	mapper: ((...any) -> Value)?
+): BaseReadableSignal<Value | { any }>
+	if typeof(robloxSignal) ~= "RBXScriptSignal" then
+		ErrorHandler.RaiseUsageError("Signal.FromRoblox: expected RBXScriptSignal")
+	end
+
+	if mapper ~= nil and typeof(mapper) ~= "function" then
+		ErrorHandler.RaiseUsageError("Signal.FromRoblox: mapper must be a function or nil")
+	end
+
+	local signal = Signal.New()
+
+	local robloxConnection = (robloxSignal :: any):Connect(function(...)
+		local signalRecord = Records.getSignalRecord(signal)
+
+		if signalRecord == nil or signalRecord.Destroyed then
+			return
+		end
+
+		local payload: Value | { any } = table.pack(...)
+
+		if mapper ~= nil then
+			local packedArguments = table.pack(...)
+			local mapperSucceeded, mappedPayload = ErrorHandler.Protect(
+				mapper,
+				"Signal",
+				"FromRoblox",
+				nil,
+				table.unpack(packedArguments, 1, packedArguments.n)
+			)
+
+			if not mapperSucceeded then
+				return
+			end
+
+			payload = mappedPayload :: Value
+		end
+
+		signal:Fire(payload)
+	end)
+
+	Records.attachCleanupCallback(signal, function()
+		robloxConnection:Disconnect()
+	end)
+
+	return signal
+end
 
 defineCoreInstanceMethods(signalMethods)
 Replay.defineReplayPolicyMethods(signalMethods)
 Operators.defineReactiveOperatorMethods(Signal :: any, signalMethods)
-
 
 return table.freeze(Signal)
