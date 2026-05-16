@@ -8,8 +8,6 @@ local Types = require(script.Parent._Types)
 local Records = {}
 
 type ListenerEntry = Types.ListenerEntry
-type WaiterEntry = Types.WaiterEntry
-type ReplayEntry = Types.ReplayEntry
 type SignalRecord = Types.SignalRecord
 type SignalMethods = Types.SignalMethods
 
@@ -32,8 +30,16 @@ function Records.getLiveSignalRecordOrError(signalHandle: any, usageErrorMessage
 	return signalRecord
 end
 
-function Records.isLiveSignalHandle(value: unknown): boolean
-	if type(value) ~= "table" then
+function Records.valueIsSignalHandle(value: unknown): boolean
+	if typeof(value) ~= "table" then
+		return false
+	end
+
+	return signalRecordsByHandle[value :: any] ~= nil
+end
+
+function Records.valueIsLiveSignalHandle(value: unknown): boolean
+	if typeof(value) ~= "table" then
 		return false
 	end
 
@@ -44,11 +50,11 @@ end
 
 function Records.createSignalHandle(signalMethods: SignalMethods, isNeverSignal: boolean): any
 	local signalHandle = setmetatable({}, {
-		__index = function(_self: any, key: string): any
+		__index = function(_self: any, key: string): unknown
 			return signalMethods[key]
 		end,
 
-		__newindex = function(_self: any, key: string, _value: any): ()
+		__newindex = function(_self: any, key: string, _value: unknown): ()
 			ErrorHandler.RaiseUsageError(`Signal: '{tostring(key)}' is read-only`)
 		end,
 
@@ -110,7 +116,7 @@ function Records.attachCleanupCallback(signalHandle: any, cleanupCallback: () ->
 	table.insert(signalRecord.CleanupCallbacks, cleanupCallback)
 end
 
-function Records.attachTimerHandle(signalHandle: any, timerHandle: any): ()
+function Records.attachTimerHandle(signalHandle: any, timerHandle: unknown): ()
 	local signalRecord = signalRecordsByHandle[signalHandle]
 
 	if signalRecord == nil or signalRecord.Destroyed then
@@ -130,7 +136,7 @@ function Records.clearTimerHandles(signalRecord: SignalRecord): ()
 end
 
 
-function Records.connectDerivedSignal(sourceSignal: any, derivedSignal: any, listener: (any) -> ()): ListenerEntry
+function Records.connectDerivedSignal(sourceSignal: any, derivedSignal: any, listener: (unknown) -> ()): ListenerEntry
 	local sourceRecord = Records.getLiveSignalRecordOrError(sourceSignal, "Signal: source signal is destroyed")
 	local derivedRecord = Records.getLiveSignalRecordOrError(derivedSignal, "Signal: derived signal is destroyed")
 
@@ -157,4 +163,3 @@ end
 
 
 return table.freeze(Records)
-

@@ -1,6 +1,5 @@
 --!strict
 
-local Connection = require(script.Parent.Connection)
 local ErrorHandler = require(script.Parent.ErrorHandler)
 local Scheduler = require(script.Parent.Scheduler)
 
@@ -12,66 +11,21 @@ local Types = require(script._Types)
 local Validation = require(script._Validation)
 
 
-type ListenerEntry = Types.ListenerEntry
-type WaiterEntry = Types.WaiterEntry
-type SignalRecord = Types.SignalRecord
-type SignalMethods = Types.SignalMethods
-type SignalModule = Types.SignalModule
-
-
--- ── Public types ──────────────────────────────────────────────────────────────
-
-export type BaseReadableSignal<Value> = {
-	Connect: (self: BaseReadableSignal<Value>, listener: (Value) -> ()) -> Connection.Connection,
-	Once: (self: BaseReadableSignal<Value>, listener: (Value) -> ()) -> Connection.Connection,
-
-	Wait: (self: BaseReadableSignal<Value>) -> Value,
-
-	DisconnectAll: (self: BaseReadableSignal<Value>) -> (),
-	Destroy: (self: BaseReadableSignal<Value>) -> (),
-	IsDestroyed: (self: BaseReadableSignal<Value>) -> boolean,
-
-	ReplayCount: (self: BaseReadableSignal<Value>, count: number) -> BaseReadableSignal<Value>,
-	ReplayTime: (self: BaseReadableSignal<Value>, seconds: number) -> BaseReadableSignal<Value>,
-	ClearReplay: (self: BaseReadableSignal<Value>) -> BaseReadableSignal<Value>,
-
-	Filter: (self: BaseReadableSignal<Value>, predicate: (Value) -> boolean) -> BaseReadableSignal<Value>,
-	Take: (self: BaseReadableSignal<Value>, count: number) -> BaseReadableSignal<Value>,
-	Skip: (self: BaseReadableSignal<Value>, count: number) -> BaseReadableSignal<Value>,
-	TakeWhile: (self: BaseReadableSignal<Value>, predicate: (Value) -> boolean) -> BaseReadableSignal<Value>,
-	SkipWhile: (self: BaseReadableSignal<Value>, predicate: (Value) -> boolean) -> BaseReadableSignal<Value>,
-	Debounce: (self: BaseReadableSignal<Value>, seconds: number) -> BaseReadableSignal<Value>,
-	Throttle: (self: BaseReadableSignal<Value>, seconds: number, options: ThrottleOptions?) -> BaseReadableSignal<Value>,
-	Delay: (self: BaseReadableSignal<Value>, seconds: number) -> BaseReadableSignal<Value>,
-}
-
-export type ReadableSignal<Value> = BaseReadableSignal<Value> & {
-	Map: <MappedValue>(self: ReadableSignal<Value>, mapper: (Value) -> MappedValue) -> BaseReadableSignal<MappedValue>,
-	Scan: <Accumulator>(self: ReadableSignal<Value>, reducer: (Accumulator, Value) -> Accumulator, seed: Accumulator) -> BaseReadableSignal<Accumulator>,
-	MergeMap: <InnerValue>(self: ReadableSignal<Value>, selector: (Value) -> BaseReadableSignal<InnerValue>) -> BaseReadableSignal<InnerValue>,
-	SwitchMap: <InnerValue>(self: ReadableSignal<Value>, selector: (Value) -> BaseReadableSignal<InnerValue>) -> BaseReadableSignal<InnerValue>,
-
-	TakeUntil: <StopperValue>(self: ReadableSignal<Value>, stopper: BaseReadableSignal<StopperValue>) -> ReadableSignal<Value>,
-	SkipUntil: <StarterValue>(self: ReadableSignal<Value>, starter: BaseReadableSignal<StarterValue>) -> ReadableSignal<Value>,
-	SampleBy: <SamplerValue>(self: ReadableSignal<Value>, sampler: BaseReadableSignal<SamplerValue>) -> ReadableSignal<Value>,
-
-	BufferCount: (self: ReadableSignal<Value>, count: number, step: number?) -> BaseReadableSignal<{ Value } & { n: number }>,
-	BufferTime: (self: ReadableSignal<Value>, seconds: number) -> BaseReadableSignal<{ Value } & { n: number }>,
-}
-
-export type Signal<Value> = ReadableSignal<Value> & {
-	Fire: (self: Signal<Value>, payload: Value) -> (),
-}
-
 export type ReplayPolicy = Types.ReplayPolicy
 export type ReplayPolicySet = Types.ReplayPolicySet
 export type ThrottleOptions = Types.ThrottleOptions
 export type SequenceOptions = Types.SequenceOptions
+export type SequenceResult = Types.SequenceResult
+export type BaseReadableSignal<Value> = Types.BaseReadableSignal<Value>
+export type ReadableSignal<Value> = Types.ReadableSignal<Value>
+export type Signal<Value> = Types.Signal<Value>
+export type SignalModule = Types.SignalModule
 
-export type SequenceResult = {
-	Time: number,
-	Completed: boolean,
-}
+
+type ListenerEntry = Types.ListenerEntry
+type WaiterEntry = Types.WaiterEntry
+type SignalRecord = Types.SignalRecord
+type SignalMethods = Types.SignalMethods
 
 
 -- ── Enum ──────────────────────────────────────────────────────────────────────
@@ -85,9 +39,9 @@ local replayPolicyEnum: ReplayPolicySet = table.freeze({
 })
 
 
--- ── Module ────────────────────────────────────────────────────────────────────
+-- ── Module state ──────────────────────────────────────────────────────────────
 
-local Signal = {}
+local Signal = {} :: SignalModule
 local signalMethods: SignalMethods = {}
 
 Signal.ReplayPolicy = replayPolicyEnum
@@ -95,7 +49,7 @@ Signal.ReplayPolicy = replayPolicyEnum
 
 -- ── Core helpers ──────────────────────────────────────────────────────────────
 
-local function disconnectAllListeners(signalRecord: SignalRecord): ()
+function disconnectAllListeners(signalRecord: SignalRecord): ()
 	for _, listenerEntry in signalRecord.Listeners do
 		listenerEntry.Connected = false
 	end
@@ -105,19 +59,19 @@ local function disconnectAllListeners(signalRecord: SignalRecord): ()
 	end
 end
 
-local function resumeWaiterWithPayload(waiterThread: thread, payload: any): ()
+function resumeWaiterWithPayload(waiterThread: thread, payload: unknown): ()
 	Scheduler.Defer(function()
 		coroutine.resume(waiterThread, true, payload)
 	end)
 end
 
-local function resumeWaiterWithDestroyedError(waiterThread: thread): ()
+function resumeWaiterWithDestroyedError(waiterThread: thread): ()
 	Scheduler.Defer(function()
 		coroutine.resume(waiterThread, false, nil)
 	end)
 end
 
-local function runSignalCleanupCallbacks(signalRecord: SignalRecord): ()
+function runSignalCleanupCallbacks(signalRecord: SignalRecord): ()
 	local cleanupCallbacks = table.clone(signalRecord.CleanupCallbacks)
 	table.clear(signalRecord.CleanupCallbacks)
 
@@ -129,10 +83,10 @@ end
 
 -- ── Timers ────────────────────────────────────────────────────────────────────
 
-local function createSignalThatFiresOnceAfterDelay(signalModule: SignalModule, seconds: number): any
+function createSignalThatFiresOnceAfterDelay(seconds: number): BaseReadableSignal<nil>
 	local delaySeconds = Validation.ensureNonNegativeSeconds(seconds, "Signal.After: seconds must be non-negative")
+	local signal = Signal.New()
 
-	local signal = signalModule.New()
 	local timerHandle = Scheduler.Delay(delaySeconds, function()
 		local signalRecord = Records.getSignalRecord(signal)
 
@@ -149,10 +103,9 @@ local function createSignalThatFiresOnceAfterDelay(signalModule: SignalModule, s
 	return signal
 end
 
-local function createSignalThatFiresEveryInterval(signalModule: SignalModule, seconds: number): any
+function createSignalThatFiresEveryInterval(seconds: number): BaseReadableSignal<nil>
 	local intervalSeconds = Validation.ensurePositiveSeconds(seconds, "Signal.Every: seconds must be positive")
-
-	local signal = signalModule.New()
+	local signal = Signal.New()
 	local signalRecord = Records.getSignalRecord(signal)
 
 	local function scheduleNextTick(): ()
@@ -185,36 +138,44 @@ end
 
 -- ── Roblox bridge ─────────────────────────────────────────────────────────────
 
-local function createSignalFromRobloxSignal(signalModule: SignalModule, rbxSignal: RBXScriptSignal, mapper: ((...any) -> any)?): any
-	if typeof(rbxSignal) ~= "RBXScriptSignal" then
+function createSignalFromRobloxSignal<Value>(
+	robloxSignal: RBXScriptSignal,
+	mapper: ((...any) -> Value)?
+): BaseReadableSignal<Value | { any }>
+	if typeof(robloxSignal) ~= "RBXScriptSignal" then
 		ErrorHandler.RaiseUsageError("Signal.FromRoblox: expected RBXScriptSignal")
 	end
 
-	if mapper ~= nil and type(mapper) ~= "function" then
+	if mapper ~= nil and typeof(mapper) ~= "function" then
 		ErrorHandler.RaiseUsageError("Signal.FromRoblox: mapper must be a function or nil")
 	end
 
-	local signal = signalModule.New()
+	local signal = Signal.New()
 
-	local robloxConnection = (rbxSignal :: any):Connect(function(...)
+	local robloxConnection = (robloxSignal :: any):Connect(function(...)
 		local signalRecord = Records.getSignalRecord(signal)
 
 		if signalRecord == nil or signalRecord.Destroyed then
 			return
 		end
 
-		local payload: any = table.pack(...)
+		local payload: Value | { any } = table.pack(...)
 
 		if mapper ~= nil then
-			local mapperSucceeded, mappedPayload = ErrorHandler.Protect(function()
-				return mapper(table.unpack(payload, 1, payload.n))
-			end, "Signal", "FromRoblox")
+			local packedArguments = table.pack(...)
+			local mapperSucceeded, mappedPayload = ErrorHandler.Protect(
+				mapper,
+				"Signal",
+				"FromRoblox",
+				nil,
+				table.unpack(packedArguments, 1, packedArguments.n)
+			)
 
 			if not mapperSucceeded then
 				return
 			end
 
-			payload = mappedPayload
+			payload = mappedPayload :: Value
 		end
 
 		signal:Fire(payload)
@@ -234,47 +195,57 @@ function Signal.New<Value>(): Signal<Value>
 	return Records.createSignalHandle(signalMethods, false) :: Signal<Value>
 end
 
-function Signal.Never<Value>(): Signal<Value>
-	return Records.createSignalHandle(signalMethods, true) :: Signal<Value>
+function Signal.Never<Value>(): BaseReadableSignal<Value>
+	return Records.createSignalHandle(signalMethods, true) :: BaseReadableSignal<Value>
 end
 
-function Signal.After(seconds: number): Signal<nil>
-	return createSignalThatFiresOnceAfterDelay(Signal, seconds) :: Signal<nil>
+function Signal.After(seconds: number): BaseReadableSignal<nil>
+	return createSignalThatFiresOnceAfterDelay(seconds)
 end
 
-function Signal.Every(seconds: number): Signal<nil>
-	return createSignalThatFiresEveryInterval(Signal, seconds) :: Signal<nil>
+function Signal.Every(seconds: number): BaseReadableSignal<nil>
+	return createSignalThatFiresEveryInterval(seconds)
 end
 
-function Signal.FromRoblox(robloxSignal: RBXScriptSignal, mapper: ((...any) -> any)?): Signal<any>
-	return createSignalFromRobloxSignal(Signal, robloxSignal, mapper) :: Signal<any>
+function Signal.FromRoblox<Value>(
+	robloxSignal: RBXScriptSignal,
+	mapper: ((...any) -> Value)?
+): BaseReadableSignal<Value | { any }>
+	return createSignalFromRobloxSignal(robloxSignal, mapper)
 end
 
 function Signal.IsSignal(value: unknown): boolean
-	return Records.isLiveSignalHandle(value)
+	return Records.valueIsSignalHandle(value)
 end
 
-function Signal.Merge<Value>(signals: { BaseReadableSignal<Value> }): Signal<Value>
-	return Combinators.mergeSignals(Signal, signals) :: Signal<Value>
+function Signal.IsLiveSignal(value: unknown): boolean
+	return Records.valueIsLiveSignalHandle(value)
 end
 
-function Signal.Zip<Value>(signals: { BaseReadableSignal<Value> }): Signal<{ Value }>
-	return Combinators.zipSignals(Signal, signals) :: Signal<{ Value }>
+function Signal.Merge<Value>(signals: { BaseReadableSignal<Value> }): BaseReadableSignal<Value>
+	return Combinators.mergeSignals(Signal, signals) :: BaseReadableSignal<Value>
 end
 
-function Signal.Race<Value>(signals: { BaseReadableSignal<Value> }): Signal<Value>
-	return Combinators.raceSignals(Signal, signals) :: Signal<Value>
+function Signal.Zip<Value>(signals: { BaseReadableSignal<Value> }): BaseReadableSignal<{ Value }>
+	return Combinators.zipSignals(Signal, signals) :: BaseReadableSignal<{ Value }>
 end
 
-function Signal.Sequence<Value>(signals: { BaseReadableSignal<Value> }, options: SequenceOptions?): Signal<SequenceResult>
-	return Combinators.sequenceSignals(Signal, signals, options) :: Signal<SequenceResult>
+function Signal.Race<Value>(signals: { BaseReadableSignal<Value> }): BaseReadableSignal<Value>
+	return Combinators.raceSignals(Signal, signals) :: BaseReadableSignal<Value>
+end
+
+function Signal.Sequence<Value>(
+	signals: { BaseReadableSignal<Value> },
+	options: SequenceOptions?
+): BaseReadableSignal<SequenceResult>
+	return Combinators.sequenceSignals(Signal, signals, options) :: BaseReadableSignal<SequenceResult>
 end
 
 
 -- ── Instance methods ──────────────────────────────────────────────────────────
 
-local function defineCoreInstanceMethods(methods: SignalMethods): ()
-	function methods:Connect(listener: (any) -> ()): any
+function defineCoreInstanceMethods(methods: SignalMethods): ()
+	function methods:Connect(listener: (unknown) -> ()): unknown
 		Validation.ensureCallback(listener, "Signal.Connect: listener must be a function")
 
 		local signalRecord = Records.getLiveSignalRecordOrError(self, "Signal.Connect: signal is destroyed")
@@ -293,7 +264,7 @@ local function defineCoreInstanceMethods(methods: SignalMethods): ()
 		return connection
 	end
 
-	function methods:Once(listener: (any) -> ()): any
+	function methods:Once(listener: (unknown) -> ()): unknown
 		Validation.ensureCallback(listener, "Signal.Once: listener must be a function")
 
 		local signalRecord = Records.getLiveSignalRecordOrError(self, "Signal.Once: signal is destroyed")
@@ -303,7 +274,7 @@ local function defineCoreInstanceMethods(methods: SignalMethods): ()
 		listenerEntry = {
 			Connected = true,
 
-			Fn = function(payload: any): ()
+			Fn = function(payload: unknown): ()
 				if not listenerEntry.Connected then
 					return
 				end
@@ -311,7 +282,7 @@ local function defineCoreInstanceMethods(methods: SignalMethods): ()
 				listenerEntry.Connected = false
 				Records.compactDisconnectedListenersWhenSafe(signalRecord)
 
-				listener(payload)
+				(listener :: (unknown) -> ())(payload)
 			end,
 		}
 
@@ -324,7 +295,7 @@ local function defineCoreInstanceMethods(methods: SignalMethods): ()
 		return connection
 	end
 
-	function methods:Fire(payload: any): ()
+	function methods:Fire(payload: unknown): ()
 		local signalRecord = Records.getSignalRecord(self)
 
 		if signalRecord == nil or signalRecord.Destroyed then
@@ -346,9 +317,7 @@ local function defineCoreInstanceMethods(methods: SignalMethods): ()
 			local listenerEntry = listenerSnapshot[listenerIndex]
 
 			if listenerEntry.Connected then
-				ErrorHandler.Protect(function()
-					listenerEntry.Fn(payload)
-				end, "Signal", "Listener")
+				ErrorHandler.Protect(listenerEntry.Fn, "Signal", "Listener", nil, payload)
 			end
 		end
 
@@ -359,7 +328,7 @@ local function defineCoreInstanceMethods(methods: SignalMethods): ()
 		end
 	end
 
-	function methods:Wait(): any
+	function methods:Wait(): unknown
 		local signalRecord = Records.getLiveSignalRecordOrError(self, "Signal.Wait: signal is destroyed")
 
 		if not coroutine.isyieldable() then
@@ -379,7 +348,7 @@ local function defineCoreInstanceMethods(methods: SignalMethods): ()
 		listenerEntry = {
 			Connected = true,
 
-			Fn = function(payload: any): ()
+			Fn = function(payload: unknown): ()
 				if not listenerEntry.Connected then
 					return
 				end

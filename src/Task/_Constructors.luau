@@ -1,19 +1,19 @@
 --!strict
 
 local Scheduler = require(script.Parent.Parent.Scheduler)
-local Runtime = require(script.Parent._Records)
+local Records = require(script.Parent._Records)
 local Validation = require(script.Parent._Validation)
 
 local Constructors = {}
 
-function Constructors.Start<T>(taskBody: (Runtime.Token) -> T, options: Runtime.TaskOptions?): Runtime.Task<T>
+function Constructors.Start<Value>(taskBody: (Records.Token) -> Value, options: Records.TaskOptions?): Records.Task<Value>
 	Validation.ensureValueIsFunction(taskBody, "Task.Start: fn must be a function")
 
-	local taskName = Runtime.ValidateTaskOptions(options, "Task.Start")
-	local task, taskRecord = Runtime.CreatePendingTaskRecord(taskName)
+	local taskName = Records.ValidateTaskOptions(options, "Task.Start")
+	local task, taskRecord = Records.CreatePendingTaskRecord(taskName)
 
 	Scheduler.Defer(function()
-		if taskRecord.Status ~= Runtime.Status.Pending then
+		if taskRecord.Status ~= Records.Status.Pending then
 			return
 		end
 
@@ -21,44 +21,44 @@ function Constructors.Start<T>(taskBody: (Runtime.Token) -> T, options: Runtime.
 			return taskBody(taskRecord.Token)
 		end)
 
-		if taskRecord.Status ~= Runtime.Status.Pending then
+		if taskRecord.Status ~= Records.Status.Pending then
 			return
 		end
 
 		if bodySucceeded then
-			Runtime.SettlePendingTask(taskRecord, Runtime.Status.Fulfilled, bodyResult)
+			Records.SettlePendingTask(taskRecord, Records.Status.Fulfilled, bodyResult)
 		else
-			Runtime.SettlePendingTask(taskRecord, Runtime.Status.Errored, bodyResult)
+			Records.SettlePendingTask(taskRecord, Records.Status.Errored, bodyResult)
 		end
 	end)
 
-	return task :: Runtime.Task<T>
+	return task :: Records.Task<Value>
 end
 
-function Constructors.Delay(seconds: number, delayedCallback: (() -> any)?): Runtime.Task<any>
+function Constructors.Delay(seconds: number, delayedCallback: (() -> unknown)?): Records.Task<unknown>
 	Validation.ensureValueIsNonNegativeNumber(seconds, "Task.Delay: seconds must be non-negative")
 
 	if delayedCallback ~= nil then
 		Validation.ensureValueIsFunction(delayedCallback, "Task.Delay: fn must be a function or nil")
 	end
 
-	local task, taskRecord = Runtime.CreatePendingTaskRecord(nil)
+	local task, taskRecord = Records.CreatePendingTaskRecord(nil)
 	local delayHandle = Scheduler.Delay(seconds, function()
-		if taskRecord.Status ~= Runtime.Status.Pending then
+		if taskRecord.Status ~= Records.Status.Pending then
 			return
 		end
 
 		if delayedCallback == nil then
-			Runtime.SettlePendingTask(taskRecord, Runtime.Status.Fulfilled, nil)
+			Records.SettlePendingTask(taskRecord, Records.Status.Fulfilled, nil)
 			return
 		end
 
 		local callbackSucceeded, callbackResult = pcall(delayedCallback)
 
 		if callbackSucceeded then
-			Runtime.SettlePendingTask(taskRecord, Runtime.Status.Fulfilled, callbackResult)
+			Records.SettlePendingTask(taskRecord, Records.Status.Fulfilled, callbackResult)
 		else
-			Runtime.SettlePendingTask(taskRecord, Runtime.Status.Errored, callbackResult)
+			Records.SettlePendingTask(taskRecord, Records.Status.Errored, callbackResult)
 		end
 	end)
 
@@ -69,10 +69,10 @@ function Constructors.Delay(seconds: number, delayedCallback: (() -> any)?): Run
 	return task
 end
 
-function Constructors.Sleep(seconds: number, token: Runtime.Token?): (boolean, string?)
+function Constructors.Sleep(seconds: number, token: Records.Token?): (boolean, string?)
 	Validation.ensureValueIsNonNegativeNumber(seconds, "Task.Sleep: seconds must be non-negative")
 
-	if token ~= nil and not Runtime.ValueIsLiveToken(token) then
+	if token ~= nil and not Records.ValueIsLiveToken(token) then
 		Validation.raiseUsageError("Task.Sleep: invalid token")
 	end
 
@@ -116,23 +116,22 @@ function Constructors.Sleep(seconds: number, token: Runtime.Token?): (boolean, s
 	return coroutine.yield()
 end
 
-function Constructors.Resolved<T>(value: T): Runtime.Task<T>
-	local task, taskRecord = Runtime.CreatePendingTaskRecord(nil)
-	Runtime.SettlePendingTask(taskRecord, Runtime.Status.Fulfilled, value)
-	return task :: Runtime.Task<T>
+function Constructors.Resolved<Value>(value: Value): Records.Task<Value>
+	local task, taskRecord = Records.CreatePendingTaskRecord(nil)
+	Records.SettlePendingTask(taskRecord, Records.Status.Fulfilled, value)
+	return task :: Records.Task<Value>
 end
 
-function Constructors.Rejected(errorValue: unknown): Runtime.Task<never>
-	local task, taskRecord = Runtime.CreatePendingTaskRecord(nil)
-	Runtime.SettlePendingTask(taskRecord, Runtime.Status.Errored, errorValue)
-	return task :: Runtime.Task<never>
+function Constructors.Rejected(errorValue: unknown): Records.Task<never>
+	local task, taskRecord = Records.CreatePendingTaskRecord(nil)
+	Records.SettlePendingTask(taskRecord, Records.Status.Errored, errorValue)
+	return task :: Records.Task<never>
 end
 
-function Constructors.Cancelled(reason: string?): Runtime.Task<never>
-	local task, taskRecord = Runtime.CreatePendingTaskRecord(nil)
-	Runtime.SettlePendingTask(taskRecord, Runtime.Status.Cancelled, reason or Runtime.Reason.User)
-	return task :: Runtime.Task<never>
+function Constructors.Cancelled(reason: string?): Records.Task<never>
+	local task, taskRecord = Records.CreatePendingTaskRecord(nil)
+	Records.SettlePendingTask(taskRecord, Records.Status.Cancelled, reason or Records.Reason.User)
+	return task :: Records.Task<never>
 end
 
 return table.freeze(Constructors)
-

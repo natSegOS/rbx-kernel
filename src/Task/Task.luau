@@ -22,19 +22,19 @@ export type TaskModule = {
 	Reason: Types.ReasonSet,
 	Backoff: Types.BackoffSet,
 
-	Start: <T>(taskBody: (Types.Token) -> T, options: Types.TaskOptions?) -> Types.Task<T>,
-	Delay: (seconds: number, delayedCallback: (() -> any)?) -> Types.Task<any>,
+	Start: <Value>(taskBody: (Types.Token) -> Value, options: Types.TaskOptions?) -> Types.Task<Value>,
+	Delay: <Value>(seconds: number, delayedCallback: (() -> Value)?) -> Types.Task<Value?>,
 	Sleep: (seconds: number, token: Types.Token?) -> (boolean, string?),
-	Resolved: <T>(value: T) -> Types.Task<T>,
+	Resolved: <Value>(value: Value) -> Types.Task<Value>,
 	Rejected: (errorValue: unknown) -> Types.Task<never>,
 	Cancelled: (reason: string?) -> Types.Task<never>,
 
-	All: <T>(tasks: { Types.Task<T> }) -> Types.Task<{ T }>,
-	Race: <T>(tasks: { Types.Task<T> }) -> Types.Task<T>,
-	Any: <T>(tasks: { Types.Task<T> }) -> Types.Task<T>,
-	AllSettled: (tasks: { Types.Task<any> }) -> Types.Task<{ Combinators.SettledResult }>,
-	Timeout: <T>(inner: Types.Task<T> | (() -> Types.Task<T>), seconds: number, reason: string?) -> Types.Task<T>,
-	Retry: <T>(makeTask: (Types.Token) -> Types.Task<T>, options: Combinators.RetryOptions) -> Types.Task<T>,
+	All: <Value>(tasks: { Types.Task<Value> }) -> Types.Task<{ Value }>,
+	Race: <Value>(tasks: { Types.Task<Value> }) -> Types.Task<Value>,
+	Any: <Value>(tasks: { Types.Task<Value> }) -> Types.Task<Value>,
+	AllSettled: (tasks: { Types.Task<unknown> }) -> Types.Task<{ Combinators.SettledResult }>,
+	Timeout: <Value>(inner: Types.Task<Value> | (() -> Types.Task<Value>), seconds: number, reason: string?) -> Types.Task<Value>,
+	Retry: <Value>(makeAttempt: (Types.Token) -> Value | Types.Task<Value>, options: Combinators.RetryOptions) -> Types.Task<Value>,
 	FromRoblox: (robloxSignal: RBXScriptSignal, untilSignal: RBXScriptSignal?) -> Types.Task<{ any }>,
 
 	Group: (options: Types.GroupOptions?) -> Types.TaskGroup,
@@ -51,19 +51,19 @@ Task.Status = Records.Status
 Task.Reason = Records.Reason
 Task.Backoff = Records.Backoff
 
-function Task.Start<T>(taskBody: (Types.Token) -> T, options: Types.TaskOptions?): Types.Task<T>
+function Task.Start<Value>(taskBody: (Types.Token) -> Value, options: Types.TaskOptions?): Types.Task<Value>
 	return Constructors.Start(taskBody, options)
 end
 
-function Task.Delay(seconds: number, delayedCallback: (() -> any)?): Types.Task<any>
-	return Constructors.Delay(seconds, delayedCallback)
+function Task.Delay<Value>(seconds: number, delayedCallback: (() -> Value)?): Types.Task<Value?>
+	return Constructors.Delay(seconds, delayedCallback) :: Types.Task<Value?>
 end
 
 function Task.Sleep(seconds: number, token: Types.Token?): (boolean, string?)
 	return Constructors.Sleep(seconds, token)
 end
 
-function Task.Resolved<T>(value: T): Types.Task<T>
+function Task.Resolved<Value>(value: Value): Types.Task<Value>
 	return Constructors.Resolved(value)
 end
 
@@ -75,28 +75,31 @@ function Task.Cancelled(reason: string?): Types.Task<never>
 	return Constructors.Cancelled(reason)
 end
 
-function Task.All<T>(tasks: { Types.Task<T> }): Types.Task<{ T }>
+function Task.All<Value>(tasks: { Types.Task<Value> }): Types.Task<{ Value }>
 	return Combinators.All(tasks)
 end
 
-function Task.Race<T>(tasks: { Types.Task<T> }): Types.Task<T>
+function Task.Race<Value>(tasks: { Types.Task<Value> }): Types.Task<Value>
 	return Combinators.Race(tasks)
 end
 
-function Task.Any<T>(tasks: { Types.Task<T> }): Types.Task<T>
+function Task.Any<Value>(tasks: { Types.Task<Value> }): Types.Task<Value>
 	return Combinators.Any(tasks)
 end
 
-function Task.AllSettled(tasks: { Types.Task<any> }): Types.Task<{ Combinators.SettledResult }>
+function Task.AllSettled(tasks: { Types.Task<unknown> }): Types.Task<{ Combinators.SettledResult }>
 	return Combinators.AllSettled(tasks)
 end
 
-function Task.Timeout<T>(inner: Types.Task<T> | (() -> Types.Task<T>), seconds: number, reason: string?): Types.Task<T>
+function Task.Timeout<Value>(inner: Types.Task<Value> | (() -> Types.Task<Value>), seconds: number, reason: string?): Types.Task<Value>
 	return Combinators.Timeout(inner, seconds, reason)
 end
 
-function Task.Retry<T>(makeTask: (Types.Token) -> Types.Task<T>, options: Combinators.RetryOptions): Types.Task<T>
-	return Combinators.Retry(makeTask, options)
+function Task.Retry<Value>(
+	makeAttempt: (Types.Token) -> Value | Types.Task<Value>,
+	options: Combinators.RetryOptions
+): Types.Task<Value>
+	return Combinators.Retry(makeAttempt, options)
 end
 
 function Task.FromRoblox(robloxSignal: RBXScriptSignal, untilSignal: RBXScriptSignal?): Types.Task<{ any }>

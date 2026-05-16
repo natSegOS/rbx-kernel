@@ -7,13 +7,13 @@ local NoErrorSentinel = table.freeze({
 local ErrorHandlerModuleSource = debug.info(1, "s") :: string
 local MaximumStackLevelsToInspect = 64
 
--- Derive the Kernel-wide path prefix so RaiseUsageError can skip any Kernel
--- module frame, not only ErrorHandler's own frames.
 local KernelRootPrefix: string = (function(): string
 	local lastDotPosition = string.find(ErrorHandlerModuleSource, "%.([^%.]*)$")
+
 	if lastDotPosition == nil then
 		return ErrorHandlerModuleSource
 	end
+
 	return string.sub(ErrorHandlerModuleSource, 1, lastDotPosition)
 end)()
 
@@ -40,6 +40,13 @@ export type ErrorInfo = {
 
 export type Reporter = (errorInfo: ErrorInfo) -> ()
 
+export type UsageErrorOptions = {
+	StartingStackLevel: number?,
+	IgnoredSourcePrefixes: { string }?,
+}
+
+export type ProtectedCallback<Result> = ((...any) -> Result) | ((...any) -> ())
+
 export type ErrorHandlerModule = {
 	Policy: PolicySet,
 	NoError: NoErrorSentinel,
@@ -50,16 +57,16 @@ export type ErrorHandlerModule = {
 	SetReporter: (reporter: Reporter?) -> (),
 	GetReporter: () -> Reporter?,
 
-	Report: (errorInfo: ErrorInfo) -> (),
-	ReportWithPolicy: (errorInfo: ErrorInfo, policy: Policy) -> (),
+	Report: (errorInfo: ErrorInfo, policy: Policy?) -> (),
 	Protect: <Result>(
-		callback: (() -> Result) | (() -> ()),
+		callback: ProtectedCallback<Result>,
 		moduleName: string,
 		phaseName: string,
-		errorName: string?
+		errorName: string?,
+		...any
 	) -> (boolean, Result?, ReportedError?),
 
-	RaiseUsageError: (message: string) -> never,
+	RaiseUsageError: (message: string, options: UsageErrorOptions?) -> never,
 
 	TakeCollected: () -> { ErrorInfo },
 	ClearCollected: () -> (),
@@ -82,6 +89,7 @@ local Policy: PolicySet = table.freeze({
 	Collect = collectPolicy,
 })
 
+
 -- ── Active state ──────────────────────────────────────────────────────────────
 
 local activePolicy: Policy = Policy.Throw
@@ -99,7 +107,7 @@ ErrorHandler.NoError = NoErrorSentinel
 -- ── Policy ────────────────────────────────────────────────────────────────────
 
 function ErrorHandler.SetPolicy(policy: Policy): ()
-	activePolicy = getValidatedPolicy(policy)
+	activePolicy = getValidatedPolicy(policy, "ErrorHandler.SetPolicy")
 end
 
 function ErrorHandler.GetPolicy(): Policy
@@ -120,27 +128,25 @@ end
 
 -- ── Report and protect ────────────────────────────────────────────────────────
 
-function ErrorHandler.Report(errorInfo: ErrorInfo): ()
+function ErrorHandler.Report(errorInfo: ErrorInfo, policy: Policy?): ()
 	local validatedErrorInfo = getValidatedErrorInfo(errorInfo)
+	local policyForThisReport = if policy == nil then activePolicy else getValidatedPolicy(policy, "ErrorHandler.Report")
 
 	callActiveReporterWithoutAllowingRecursiveReporterFailures(validatedErrorInfo)
-	applyPolicyToErrorInfo(validatedErrorInfo, activePolicy)
-end
-
-function ErrorHandler.ReportWithPolicy(errorInfo: ErrorInfo, policy: Policy): ()
-	local validatedErrorInfo = getValidatedErrorInfo(errorInfo)
-
-	callActiveReporterWithoutAllowingRecursiveReporterFailures(validatedErrorInfo)
-	applyPolicyToErrorInfo(validatedErrorInfo, policy)
+	applyPolicyToErrorInfo(validatedErrorInfo, policyForThisReport)
 end
 
 function ErrorHandler.Protect<Result>(
-	callback: (() -> Result) | (() -> ()),
+	callback: ProtectedCallback<Result>,
 	moduleName: string,
 	phaseName: string,
-	errorName: string?
+	errorName: string?,
+	...: any
 ): (boolean, Result?, ReportedError?)
-	local callbackSucceeded, callbackResultOrError = pcall(callback)
+	local callbackArguments = table.pack(...)
+	local callbackSucceeded, callbackResultOrError = pcall(function()
+		return (callback :: (...any) -> Result)(table.unpack(callbackArguments, 1, callbackArguments.n))
+	end)
 
 	if callbackSucceeded then
 		return true, callbackResultOrError :: Result, nil
@@ -159,25 +165,15 @@ end
 
 -- ── Usage error raiser ────────────────────────────────────────────────────────
 
--- Walks the call stack and raises at the first frame that does not belong to
--- any Kernel module (identified by KernelRootPrefix) and is not a C boundary.
--- Falls back to level 2 if no user frame is found.
-function ErrorHandler.RaiseUsageError(message: string): never
-	for stackLevel = 2, MaximumStackLevelsToInspect do
-		local frameSource = debug.info(stackLevel, "s")
+function ErrorHandler.RaiseUsageError(message: string, options: UsageErrorOptions?): never
+	local startingStackLevel = getValidatedStartingStackLevel(options)
+	local ignoredSourcePrefixes = getValidatedIgnoredSourcePrefixes(options)
+	local usageErrorStackLevel = getStackLevelForFirstCallerOutsideIgnoredSources(
+		startingStackLevel,
+		ignoredSourcePrefixes
+	)
 
-		if frameSource == nil then
-			break
-		end
-
-		if frameSource ~= "=[C]"
-			and string.sub(frameSource, 1, #KernelRootPrefix) ~= KernelRootPrefix
-		then
-			error(message, stackLevel)
-		end
-	end
-
-	error(message, 2)
+	error(message, usageErrorStackLevel)
 end
 
 
@@ -220,10 +216,78 @@ function getErrorLevelForFirstCallerOutsideErrorHandlerModule(): number
 	return firstStackLevelOutsideThisHelper
 end
 
+function getValidatedStartingStackLevel(options: UsageErrorOptions?): number
+	if options == nil or options.StartingStackLevel == nil then
+		return 3
+	end
+
+	local startingStackLevel = options.StartingStackLevel
+
+	if typeof(startingStackLevel) == "number"
+		and startingStackLevel >= 1
+		and startingStackLevel % 1 == 0
+	then
+		return startingStackLevel
+	end
+
+	return raiseErrorHandlerUsageError("ErrorHandler.RaiseUsageError: StartingStackLevel must be a positive integer or nil")
+end
+
+function getValidatedIgnoredSourcePrefixes(options: UsageErrorOptions?): { string }
+	local ignoredSourcePrefixes = { KernelRootPrefix }
+
+	if options == nil or options.IgnoredSourcePrefixes == nil then
+		return ignoredSourcePrefixes
+	end
+
+	if typeof(options.IgnoredSourcePrefixes) ~= "table" then
+		return raiseErrorHandlerUsageError("ErrorHandler.RaiseUsageError: IgnoredSourcePrefixes must be an array of strings or nil")
+	end
+
+	for _, ignoredSourcePrefix in options.IgnoredSourcePrefixes do
+		if typeof(ignoredSourcePrefix) ~= "string" then
+			return raiseErrorHandlerUsageError("ErrorHandler.RaiseUsageError: IgnoredSourcePrefixes must be an array of strings or nil")
+		end
+
+		table.insert(ignoredSourcePrefixes, ignoredSourcePrefix)
+	end
+
+	return ignoredSourcePrefixes
+end
+
+function getStackLevelForFirstCallerOutsideIgnoredSources(
+	startingStackLevel: number,
+	ignoredSourcePrefixes: { string }
+): number
+	for inspectedStackLevel = startingStackLevel, MaximumStackLevelsToInspect do
+		local inspectedSource = debug.info(inspectedStackLevel, "s")
+
+		if inspectedSource == nil then
+			break
+		end
+
+		if inspectedSource ~= "=[C]" and not sourceMatchesAnyIgnoredPrefix(inspectedSource, ignoredSourcePrefixes) then
+			return inspectedStackLevel
+		end
+	end
+
+	return 2
+end
+
+function sourceMatchesAnyIgnoredPrefix(source: string, ignoredSourcePrefixes: { string }): boolean
+	for _, ignoredSourcePrefix in ignoredSourcePrefixes do
+		if string.sub(source, 1, #ignoredSourcePrefix) == ignoredSourcePrefix then
+			return true
+		end
+	end
+
+	return false
+end
+
 
 -- ── Argument validation ───────────────────────────────────────────────────────
 
-function getValidatedPolicy(untrustedPolicy: unknown): Policy
+function getValidatedPolicy(untrustedPolicy: unknown, usageErrorPrefix: string): Policy
 	if untrustedPolicy == Policy.Throw then
 		return Policy.Throw
 	end
@@ -240,7 +304,7 @@ function getValidatedPolicy(untrustedPolicy: unknown): Policy
 		return Policy.Collect
 	end
 
-	return raiseErrorHandlerUsageError(`ErrorHandler.SetPolicy: invalid policy '{tostring(untrustedPolicy)}'`)
+	return raiseErrorHandlerUsageError(`{usageErrorPrefix}: invalid policy '{tostring(untrustedPolicy)}'`)
 end
 
 function getValidatedReporter(untrustedReporter: unknown?): Reporter?
@@ -270,7 +334,6 @@ function getValidatedErrorInfo(untrustedErrorInfo: unknown): ErrorInfo
 		Error = getValidatedReportedError(errorInfoTable),
 	}
 end
-
 
 function getRequiredStringFieldFromErrorInfoTable(
 	errorInfoTable: { [string]: unknown },

@@ -170,7 +170,7 @@ end
 function callActiveDeferDriver(callback: ScheduledCallback): ScheduledHandle?
 	local driverSucceeded, scheduledHandle = ErrorHandler.Protect(function()
 		return activeDriver.Defer(callback)
-	end, "Scheduler", "DeferDriver")
+	end, "Scheduler", "Driver.Defer")
 
 	if not driverSucceeded then
 		return nil
@@ -182,7 +182,7 @@ end
 function callActiveDelayDriver(delaySeconds: number, callback: ScheduledCallback): ScheduledHandle?
 	local driverSucceeded, scheduledHandle = ErrorHandler.Protect(function()
 		return activeDriver.Delay(delaySeconds, callback)
-	end, "Scheduler", "DelayDriver")
+	end, "Scheduler", "Driver.Delay")
 
 	if not driverSucceeded then
 		return nil
@@ -194,11 +194,11 @@ end
 function callActiveCancelDriver(scheduledHandle: ScheduledHandle?): ()
 	ErrorHandler.Protect(function()
 		activeDriver.Cancel(scheduledHandle)
-	end, "Scheduler", "CancelDriver")
+	end, "Scheduler", "Driver.Cancel")
 end
 
 function callActiveNowDriverOrReturnFallbackTime(): number
-	local driverSucceeded, currentTimeSeconds = ErrorHandler.Protect(activeDriver.Now, "Scheduler", "NowDriver")
+	local driverSucceeded, currentTimeSeconds = ErrorHandler.Protect(activeDriver.Now, "Scheduler", "Driver.Now")
 
 	if not driverSucceeded then
 		return 0
@@ -220,7 +220,7 @@ function callActiveStepDriver(callback: StepCallback): Connection.Connection
 
 	local driverSucceeded, connection = ErrorHandler.Protect(function()
 		return stepDriver(callback)
-	end, "Scheduler", "OnStepDriver")
+	end, "Scheduler", "Driver.OnStep")
 
 	if not driverSucceeded then
 		raiseSchedulerUsageError("Scheduler.OnStep: step driver failed before returning a Connection")
@@ -299,7 +299,7 @@ function getValidatedDelaySeconds(untrustedDelaySeconds: unknown): number
 		return untrustedDelaySeconds
 	end
 
-	return raiseSchedulerUsageError("Scheduler.Delay: delaySeconds must be a non-negative number")
+	return raiseSchedulerUsageError("Scheduler.Delay: delaySeconds must be non-negative")
 end
 
 function raiseSchedulerUsageError(message: string): never
@@ -312,4 +312,3 @@ activeDriver = defaultDriver
 
 
 return table.freeze(Scheduler)
-

@@ -70,7 +70,6 @@ type ModeRecord = {
 	AddedFactories: { (any, any) -> any },
 	TaskGroupHandle: any?,
 
-	-- Per-activation (nil when inactive)
 	ActiveCtx: any?,
 	ActiveDisposers: { () -> () },
 	UpdateConns: { Connection.Connection },
@@ -248,13 +247,9 @@ end
 -- ── Error policy helper ───────────────────────────────────────────────────────
 
 local function handleFSMError(fsmRecord: FSMRecord, phase: string, err: unknown): ()
-	local errorPolicy = fsmRecord.Policy.ErrorPolicy
 	local errorInfo: ErrorHandler.ErrorInfo = { Module = "FSM", Phase = phase, Error = err }
-	if errorPolicy ~= nil then
-		ErrorHandler.ReportWithPolicy(errorInfo, errorPolicy)
-	else
-		ErrorHandler.Report(errorInfo)
-	end
+
+	ErrorHandler.Report(errorInfo, fsmRecord.Policy.ErrorPolicy)
 end
 
 -- ── Mode exit ─────────────────────────────────────────────────────────────────
@@ -265,19 +260,16 @@ local function exitMode(fsmRecord: FSMRecord, modeHandle: any, frame: Transition
 
 	local ctx = modeRecord.ActiveCtx
 
-	-- 1. Disconnect update connections
 	for _, conn in modeRecord.UpdateConns do
 		conn:Disconnect()
 	end
 	table.clear(modeRecord.UpdateConns)
 
-	-- 2. Disconnect guard watchers
 	for _, conn in modeRecord.GuardConns do
 		conn:Disconnect()
 	end
 	table.clear(modeRecord.GuardConns)
 
-	-- 3. Run OnExit callbacks
 	for _, fn in modeRecord.OnExitFns do
 		local ok, result = pcall(fn, ctx, frame)
 		if not ok then
@@ -291,25 +283,21 @@ local function exitMode(fsmRecord: FSMRecord, modeHandle: any, frame: Transition
 		end
 	end
 
-	-- 4. Run active disposers
 	for _, d in modeRecord.ActiveDisposers do
 		ErrorHandler.Protect(d, "FSM", "ExitDisposer")
 	end
 	table.clear(modeRecord.ActiveDisposers)
 
-	-- 5. Disable attached rules
 	for _, ruleHandle in modeRecord.AttachedRules do
 		if Rule.IsRule(ruleHandle) then
 			(ruleHandle :: any):Disable()
 		end
 	end
 
-	-- 6. Cancel task group if CancelTasksOnExit
 	if fsmRecord.Policy.CancelTasksOnExit and modeRecord.TaskGroupHandle ~= nil then
 		modeRecord.TaskGroupHandle:CancelAll(Task.Reason.ModeExit)
 	end
 
-	-- 7. Destroy mode context layer
 	if Context.IsContext(ctx) then
 		ctx:Destroy()
 	end
@@ -326,7 +314,6 @@ local function enterMode(fsmHandle: any, fsmRecord: FSMRecord, modeHandle: any, 
 	local startedAt = Scheduler.Now()
 	modeRecord.ActiveStartedAt = startedAt
 
-	-- 1. Create mode context layer from providers
 	local providerValues: { [any]: any } = {}
 	local providerCleanups: { () -> () } = {}
 
@@ -359,7 +346,6 @@ local function enterMode(fsmHandle: any, fsmRecord: FSMRecord, modeHandle: any, 
 	end else nil)
 	modeRecord.ActiveCtx = modeCtx
 
-	-- 2. Run OnEnter callbacks + 3. collect disposers + 4. add Task returns
 	for _, fn in modeRecord.OnEnterFns do
 		local ok, result = pcall(fn, modeCtx, frame)
 		if not ok then
@@ -376,7 +362,6 @@ local function enterMode(fsmHandle: any, fsmRecord: FSMRecord, modeHandle: any, 
 		end
 	end
 
-	-- Factory resources
 	for _, factory in modeRecord.AddedFactories do
 		local ok, result = ErrorHandler.Protect(function() return factory(modeCtx, frame) end, "FSM", "Factory")
 		if ok then
@@ -391,14 +376,12 @@ local function enterMode(fsmHandle: any, fsmRecord: FSMRecord, modeHandle: any, 
 		end
 	end
 
-	-- 5. Enable attached rules
 	for _, ruleHandle in modeRecord.AttachedRules do
 		if Rule.IsRule(ruleHandle) then
 			(ruleHandle :: any):Enable(modeCtx)
 		end
 	end
 
-	-- 6. Connect update callbacks
 	for _, updateFn in modeRecord.OnUpdateFns do
 		local fn = updateFn
 		local updateFrame: UpdateFrame = { Mode = modeRecord.RegistryName, StartedAt = startedAt }
@@ -413,7 +396,6 @@ local function enterMode(fsmHandle: any, fsmRecord: FSMRecord, modeHandle: any, 
 		end
 	end
 
-	-- 7 & 8. Activate guards + evaluate immediate function guards
 	local fnGuards: { GuardEntry } = {}
 	for _, g in modeRecord.Guards do
 		if Store.IsStore(g.GuardValue) then
@@ -434,7 +416,6 @@ local function enterMode(fsmHandle: any, fsmRecord: FSMRecord, modeHandle: any, 
 		end
 	end
 
-	-- Sort function guards by priority desc, then insertIdx asc
 	table.sort(fnGuards, function(a: GuardEntry, b: GuardEntry): boolean
 		if a.Priority ~= b.Priority then
 			return a.Priority > b.Priority
@@ -503,7 +484,6 @@ local function executeTransition(fsmHandle: any, fsmRecord: FSMRecord, targetNam
 		Immediate = if opts ~= nil then opts.Immediate == true else false,
 	}
 
-	-- Build exit list
 	local exitModes: { string } = {}
 	for i = #fromPath, lcaIdx + 1, -1 do
 		table.insert(exitModes, fromPath[i])
@@ -516,7 +496,6 @@ local function executeTransition(fsmHandle: any, fsmRecord: FSMRecord, targetNam
 		exitModes = rev
 	end
 
-	-- Exit modes
 	for _, modeName in exitModes do
 		local modeHandle = fsmRecord.Modes[modeName]
 		if modeHandle ~= nil then
@@ -524,7 +503,6 @@ local function executeTransition(fsmHandle: any, fsmRecord: FSMRecord, targetNam
 		end
 	end
 
-	-- Update history (for each exited mode, record in its parent)
 	for _, modeName in exitModes do
 		local modeHandle = fsmRecord.Modes[modeName]
 		if modeHandle ~= nil then
@@ -538,13 +516,11 @@ local function executeTransition(fsmHandle: any, fsmRecord: FSMRecord, targetNam
 		end
 	end
 
-	-- Update active path and stores
 	local prevPath = fsmRecord.ActivePath
 	fsmRecord.ActivePath = toPath
 	fsmRecord._activeStoreWritable:Set(targetName)
 	updateIsActiveStores(fsmRecord, prevPath, toPath)
 
-	-- Enter modes below LCA
 	for i = lcaIdx + 1, #toPath do
 		local modeName = toPath[i]
 		local modeHandle = fsmRecord.Modes[modeName]
@@ -553,7 +529,6 @@ local function executeTransition(fsmHandle: any, fsmRecord: FSMRecord, targetNam
 		end
 	end
 
-	-- Fire TransitionSignal
 	local event: TransitionEvent = {
 		From = frame.From,
 		To = frame.To,
@@ -738,7 +713,6 @@ function fsmMethods:Start(name: string): ()
 		ErrorHandler.RaiseUsageError("FSM.Start: mode '" .. name .. "' not registered")
 	end
 
-	-- Validate all guard targets reference registered modes.
 	for modeName, modeHandle in rec.Modes do
 		local modeRecord = modeRecords[modeHandle]
 		if modeRecord ~= nil then
@@ -1020,7 +994,6 @@ function fsmMethods:Destroy(): ()
 	rec.Disposing = true
 	emitTrace("FSM.Destroy", rec)
 
-	-- Exit active modes in leaf-first order while path is still observable
 	local exitPath = table.clone(rec.ActivePath)
 	local exitFrame: TransitionFrame = {
 		From = exitPath[#exitPath] or "",
@@ -1038,12 +1011,10 @@ function fsmMethods:Destroy(): ()
 		end
 	end
 
-	-- Clear active path
 	rec.ActivePath = {}
 	rec._activeStoreWritable:Set("")
 	updateIsActiveStores(rec, exitPath, {})
 
-	-- Destroy modes
 	for _, modeHandle in rec.Modes do
 		local modeRecord = modeRecords[modeHandle]
 		if modeRecord ~= nil then
@@ -1054,10 +1025,8 @@ function fsmMethods:Destroy(): ()
 		end
 	end
 
-	-- Destroy TransitionSignal
 	rec.TransitionSignal:Destroy()
 
-	-- Destroy internal stores
 	for _, entry in rec._isActiveStores do
 		entry.writable:Destroy()
 	end
@@ -1131,7 +1100,6 @@ function modeMethods:Add(resource: any): any
 		end
 		rec.AttachedRuleSet[resource] = true
 		table.insert(rec.AttachedRules, resource)
-		-- If mode is currently active, enable immediately
 		if rec.ActiveCtx ~= nil then
 			resource:Enable(rec.ActiveCtx)
 		end
@@ -1159,7 +1127,6 @@ function modeMethods:Add(resource: any): any
 		childRec.ParentHandle = self
 	elseif type(resource) == "function" then
 		table.insert(rec.AddedFactories, resource)
-		-- If mode is currently active, run immediately
 		if rec.ActiveCtx ~= nil then
 			local fakeFrame: TransitionFrame = {
 				From = rec.RegistryName,
@@ -1211,16 +1178,44 @@ function modeMethods:Guard(to: string, guard: any, opts: GuardOptions?): any
 	if not Store.IsStore(guard) and type(guard) ~= "function" then
 		ErrorHandler.RaiseUsageError("Mode.Guard: guard must be a Store or function")
 	end
+
 	local priority = 0
 	local reason: string? = nil
 	local deferred = false
 	local data: unknown? = nil
+
 	if opts ~= nil then
-		if opts.Priority ~= nil then priority = opts.Priority :: number end
-		if opts.Reason ~= nil then reason = opts.Reason end
-		if opts.Defer ~= nil then deferred = opts.Defer :: boolean end
-		if opts.Data ~= nil then data = opts.Data end
+		if type(opts) ~= "table" then
+			ErrorHandler.RaiseUsageError("Mode.Guard: opts must be a table or nil")
+		end
+
+		if opts.Priority ~= nil then
+			if type(opts.Priority) ~= "number" then
+				ErrorHandler.RaiseUsageError("Mode.Guard: Priority must be a number or nil")
+			end
+
+			priority = opts.Priority
+		end
+
+		if opts.Reason ~= nil then
+			if type(opts.Reason) ~= "string" then
+				ErrorHandler.RaiseUsageError("Mode.Guard: Reason must be a string or nil")
+			end
+
+			reason = opts.Reason
+		end
+
+		if opts.Defer ~= nil then
+			if type(opts.Defer) ~= "boolean" then
+				ErrorHandler.RaiseUsageError("Mode.Guard: Defer must be a boolean or nil")
+			end
+
+			deferred = opts.Defer
+		end
+
+		data = opts.Data
 	end
+
 	rec.GuardInsertCount += 1
 	table.insert(rec.Guards, {
 		To = to,
@@ -1287,7 +1282,6 @@ function modeMethods:Destroy(): ()
 		fsmRecord.Modes[rec.RegistryName] = nil
 	end
 
-	-- Disable/destroy rules
 	for _, ruleHandle in rec.AttachedRules do
 		if Rule.IsRule(ruleHandle) then
 			(ruleHandle :: any):Destroy()
@@ -1330,4 +1324,3 @@ FSM.Deferral = table.freeze({
 }) :: { Queue: "Queue", Drop: "Drop" }
 
 return FSM :: Types.FSMModuleType
-

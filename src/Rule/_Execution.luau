@@ -93,8 +93,6 @@ type RuleRecord = {
 -- ── Private storage ───────────────────────────────────────────────────────────
 
 local ruleRecords: { [any]: RuleRecord } = setmetatable({}, { __mode = "k" }) :: any
-
--- Scope → list of rule handles (for FSM to query)
 local attachedRulesByScope: { [any]: { any } } = setmetatable({}, { __mode = "k" }) :: any
 
 -- ── Tracer ────────────────────────────────────────────────────────────────────
@@ -102,8 +100,12 @@ local attachedRulesByScope: { [any]: { any } } = setmetatable({}, { __mode = "k"
 local activeTracer: ((TraceEvent) -> ())? = nil
 
 local function emitTrace(event: string, ruleRecord: RuleRecord)
-	if activeTracer == nil then return end
+	if activeTracer == nil then
+		return
+	end
+
 	local fn = activeTracer :: (TraceEvent) -> ()
+
 	ErrorHandler.Protect(function()
 		fn({ Event = event, RuleName = ruleRecord.RuleName, Tag = ruleRecord.Policy.Tag })
 	end, "Rule", "Trace")
@@ -125,15 +127,20 @@ local ruleMeta = {
 
 local function handleEffectError(ruleRecord: RuleRecord, err: unknown): ()
 	ruleRecord.Errors += 1
-	local errorInfo: ErrorHandler.ErrorInfo = { Module = "Rule", Phase = "Effect", Name = ruleRecord.RuleName, Error = err }
+
+	local errorInfo: ErrorHandler.ErrorInfo = {
+		Module = "Rule",
+		Phase = "Effect",
+		Name = ruleRecord.RuleName,
+		Error = err,
+	}
+
 	local errorPolicy = ruleRecord.Policy.ErrorPolicy
-	if errorPolicy ~= nil then
-		ErrorHandler.ReportWithPolicy(errorInfo, errorPolicy)
-		if errorPolicy == ErrorHandler.Policy.Collect then
-			table.insert(ruleRecord.CollectedErrors, err)
-		end
-	else
-		ErrorHandler.Report(errorInfo)
+
+	ErrorHandler.Report(errorInfo, errorPolicy)
+
+	if errorPolicy == ErrorHandler.Policy.Collect then
+		table.insert(ruleRecord.CollectedErrors, err)
 	end
 end
 
@@ -330,7 +337,6 @@ runEffect = function(ruleRecord: RuleRecord, ruleHandle: any, payload: any)
 		runDisposer(ruleRecord)
 		ruleRecord.Disposer = result :: () -> ()
 	end
-	-- nil or other: ignored success
 
 	emitTrace("Rule.Done", ruleRecord)
 	if ruleRecord.Policy.Concurrency == "Concat" then
@@ -352,7 +358,6 @@ local function processPayload(ruleRecord: RuleRecord, ruleHandle: any, payload: 
 		Token = nil,
 	}
 
-	-- Cooldown check
 	if ruleRecord.Policy.Cooldown ~= nil then
 		local now = Scheduler.Now()
 		if ruleRecord.LastAdmitTime ~= nil and (now - ruleRecord.LastAdmitTime) < (ruleRecord.Policy.Cooldown :: number) then
@@ -362,14 +367,12 @@ local function processPayload(ruleRecord: RuleRecord, ruleHandle: any, payload: 
 		end
 	end
 
-	-- Guard check
 	if not evalGuard(ruleRecord, payload, frame) then
 		ruleRecord.Skipped += 1
 		emitTrace("Rule.Skip", ruleRecord)
 		return
 	end
 
-	-- Concurrency policy
 	local concurrency = ruleRecord.Policy.Concurrency
 
 	if concurrency == "Exhaust" then
@@ -558,14 +561,13 @@ function Rule.SetTracer(fn: ((TraceEvent) -> ())?): ()
 	activeTracer = fn
 end
 
--- Internal: get rules attached to a scope (used by FSM)
 function Rule._getAttachedRules(scope: any): { Rule<any, any> }
 	return attachedRulesByScope[scope] or {}
 end
 
 -- ── Instance methods ──────────────────────────────────────────────────────────
 
-function ruleMethods:On(signal: Signal.Signal<any>): any
+function ruleMethods:On(signal: Signal.BaseReadableSignal<any>): any
 	local ruleRecord = ruleRecords[self]
 	if ruleRecord == nil or ruleRecord.Destroyed then
 		ErrorHandler.RaiseUsageError("Rule.On: rule is destroyed")
@@ -573,7 +575,7 @@ function ruleMethods:On(signal: Signal.Signal<any>): any
 	if ruleRecord.EnableCount > 0 then
 		ErrorHandler.RaiseUsageError("Rule.On: cannot configure while enabled")
 	end
-	if not Signal.IsSignal(signal :: any) or (signal :: any):IsDestroyed() then
+	if not Signal.IsLiveSignal(signal :: any) then
 		ErrorHandler.RaiseUsageError("Rule.On: signal must be a live Signal")
 	end
 	ruleRecord.SignalHandle = signal
@@ -752,7 +754,6 @@ function ruleMethods:Destroy(): ()
 	local ruleRecord = ruleRecords[self]
 	if ruleRecord == nil or ruleRecord.Destroyed then return end
 
-	-- Force disable regardless of count
 	if ruleRecord.EnableCount > 0 then
 		ruleRecord.EnableCount = 1
 		ruleMethods.Disable(self)
@@ -785,7 +786,7 @@ end
 function ruleMethods:Name(): string
 	local ruleRecord = ruleRecords[self]
 	if ruleRecord == nil then
-		ErrorHandler.RaiseUsageError("Rule.Name: invalid rule handle")
+		ErrorHandler.RaiseUsageError("Rule.Name: invalid rule")
 	end
 	return if ruleRecord.Policy.Tag ~= nil then ruleRecord.Policy.Tag :: string else ruleRecord.RuleName
 end
@@ -793,7 +794,7 @@ end
 function ruleMethods:Metrics(): Metrics
 	local ruleRecord = ruleRecords[self]
 	if ruleRecord == nil then
-		ErrorHandler.RaiseUsageError("Rule.Metrics: invalid rule handle")
+		ErrorHandler.RaiseUsageError("Rule.Metrics: invalid rule")
 	end
 	return {
 		Runs = ruleRecord.Runs,
@@ -807,7 +808,7 @@ end
 function ruleMethods:ResetMetrics(): ()
 	local ruleRecord = ruleRecords[self]
 	if ruleRecord == nil then
-		ErrorHandler.RaiseUsageError("Rule.ResetMetrics: invalid rule handle")
+		ErrorHandler.RaiseUsageError("Rule.ResetMetrics: invalid rule")
 	end
 	ruleRecord.Runs = 0
 	ruleRecord.Skipped = 0
@@ -849,4 +850,3 @@ Rule.Schedule = table.freeze({
 }) :: ScheduleSet
 
 return Rule :: Types.RuleModule
-

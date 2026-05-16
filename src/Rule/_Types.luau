@@ -1,9 +1,7 @@
 --!strict
 
-local Connection = require(script.Parent.Parent.Connection)
 local Context = require(script.Parent.Parent.Context)
 local ErrorHandler = require(script.Parent.Parent.ErrorHandler)
-local Scheduler = require(script.Parent.Parent.Scheduler)
 local Signal = require(script.Parent.Parent.Signal)
 local Store = require(script.Parent.Parent.Store)
 local Task = require(script.Parent.Parent.Task)
@@ -40,10 +38,10 @@ export type Guard<ContextValue, Payload> =
 	Store.ReadableStore<boolean>
 | ((context: ContextValue, payload: Payload, frame: RuleFrame) -> boolean)
 
+export type EffectResult = nil | (() -> ()) | Task.Task<unknown>
+
 export type Effect<ContextValue, Payload> =
-	(context: ContextValue, payload: Payload, frame: RuleFrame) -> (() -> ())?
-| (context: ContextValue, payload: Payload, frame: RuleFrame) -> Task.Task<any>?
-| (context: ContextValue, payload: Payload, frame: RuleFrame) -> nil
+	(context: ContextValue, payload: Payload, frame: RuleFrame) -> EffectResult
 
 export type RetryOptions = Task.RetryOptions
 
@@ -100,7 +98,7 @@ export type TraceEvent = {
 }
 
 export type Rule<ContextValue, Payload> = {
-	On: (self: Rule<ContextValue, Payload>, signal: Signal.Signal<Payload>) -> Rule<ContextValue, Payload>,
+	On: (self: Rule<ContextValue, Payload>, signal: Signal.BaseReadableSignal<Payload>) -> Rule<ContextValue, Payload>,
 	When: (self: Rule<ContextValue, Payload>, guard: Guard<ContextValue, Payload>) -> Rule<ContextValue, Payload>,
 	Run: (self: Rule<ContextValue, Payload>, effect: Effect<ContextValue, Payload>) -> Rule<ContextValue, Payload>,
 	Policy: (self: Rule<ContextValue, Payload>, policy: PartialPolicy) -> Rule<ContextValue, Payload>,
@@ -131,4 +129,3 @@ export type RuleModule = {
 }
 
 return table.freeze({})
-

@@ -12,36 +12,38 @@ export type Token = {
 	OnCancel: (self: Token, callback: (reason: string?) -> ()) -> Connection.Connection,
 }
 
-export type Task<T> = {
-	Token: (self: Task<T>) -> Token,
-	Cancel: (self: Task<T>, reason: string?) -> (),
-	Status: (self: Task<T>) -> Status,
-	IsPending: (self: Task<T>) -> boolean,
-	IsFulfilled: (self: Task<T>) -> boolean,
-	IsCancelled: (self: Task<T>) -> boolean,
-	IsErrored: (self: Task<T>) -> boolean,
-	IsDone: (self: Task<T>) -> boolean,
-	Finally: (self: Task<T>, callback: (status: Status, value: unknown?) -> ()) -> Task<T>,
-	Await: (self: Task<T>, token: Token?) -> (boolean, T | unknown),
-	Unwrap: (self: Task<T>, token: Token?) -> T,
-	Result: (self: Task<T>) -> (boolean, T?),
-	Error: (self: Task<T>) -> (boolean, unknown?),
-	Name: (self: Task<T>) -> string?,
+export type Task<Value> = {
+	Token: (self: Task<Value>) -> Token,
+	Cancel: (self: Task<Value>, reason: string?) -> (),
+	Status: (self: Task<Value>) -> Status,
+	IsPending: (self: Task<Value>) -> boolean,
+	IsFulfilled: (self: Task<Value>) -> boolean,
+	IsCancelled: (self: Task<Value>) -> boolean,
+	IsErrored: (self: Task<Value>) -> boolean,
+	IsDone: (self: Task<Value>) -> boolean,
+	Finally: (self: Task<Value>, callback: (status: Status, value: unknown?) -> ()) -> Task<Value>,
+	Await: (self: Task<Value>, token: Token?) -> (boolean, Value | unknown),
+	Unwrap: (self: Task<Value>, token: Token?) -> Value,
+	Result: (self: Task<Value>) -> (boolean, Value?),
+	Error: (self: Task<Value>) -> (boolean, unknown?),
+	Name: (self: Task<Value>) -> string?,
 }
 
 export type TaskGroup = {
-	Add: (self: TaskGroup, task: Task<any>) -> TaskGroup,
-	Start: (self: TaskGroup, taskBody: (Token) -> any, options: TaskOptions?) -> Task<any>,
+	Add: <Value>(self: TaskGroup, task: Task<Value>) -> TaskGroup,
 	CancelAll: (self: TaskGroup, reason: string?) -> (),
-	JoinAll: (self: TaskGroup) -> Task<nil>,
-	Race: (self: TaskGroup) -> Task<any>,
 	Destroy: (self: TaskGroup, reason: string?) -> (),
 	Size: (self: TaskGroup) -> number,
 	Name: (self: TaskGroup) -> string?,
 }
 
-export type TaskOptions = { Name: string? }
-export type GroupOptions = { Name: string? }
+export type TaskOptions = {
+	Name: string?,
+}
+
+export type GroupOptions = {
+	Name: string?,
+}
 
 export type TraceEvent = {
 	Event: "Start" | "Done" | "Cancel" | "Error",
