@@ -1,6 +1,6 @@
 # FSM API Reference
 
-`FSM` is the hierarchical finite-state-machine primitive for CoreAPI.
+`FSM` is the Kernel module for hierarchical finite-state-machine lifecycle and transitions.
 
 Place this module at:
 
@@ -8,272 +8,146 @@ Place this module at:
 ReplicatedStorage/Shared/Kernel/FSM
 ```
 
-`FSM` exists to model:
+An FSM models active state as a mode path. Modes own enter callbacks, exit callbacks, update callbacks, scoped context values, guard transitions, task groups, rules, cleanup resources, and nested child modes.
 
-- application flow;
-- gameplay state;
-- AI behavior;
-- UI navigation;
-- interaction modes;
-- nested substates;
-- guarded transitions;
-- lifecycle ownership;
-- scoped resources;
-- state-local tasks;
-- declarative transition orchestration.
-
-It integrates deeply with the rest of the Kernel:
-
-```text
-Connection
-Context
-ErrorHandler
-Rule
-Scheduler
-Signal
-Store
-Task
-```
+Use `FSM` when state transitions need lifecycle, ownership, hierarchy, history, reactive observability, and deterministic cleanup.
 
 ---
 
-# Design Goals
+## Design Goals
 
-`FSM` is designed around one central principle:
+`FSM` exists to make state transitions declarative infrastructure.
 
-> state transitions should be declarative infrastructure, not scattered imperative logic.
+It centralizes:
 
-Instead of manually coordinating:
-
-- enter callbacks;
-- exit callbacks;
-- cleanup;
-- async cancellation;
-- dependency scope;
-- transition ordering;
-- history;
-- guards;
-- update loops;
-
-an FSM centralizes those behaviors into one deterministic transition system.
-
----
-
-# Core Mental Model
-
-An FSM owns:
-
-```text
-mode hierarchy
-    ↓
-transition policy
-    ↓
-state lifecycle
-    ↓
-scoped ownership
-    ↓
-reactive observability
-```
-
-Modes are not just names.
-
-Each mode owns:
-
-- lifecycle callbacks;
-- scoped dependencies;
-- task groups;
-- cleanup resources;
+- hierarchical mode registration;
+- active path transitions;
+- enter and exit ordering;
+- scoped `Context` ownership;
+- mode-local `Task` ownership;
+- mode-local `Rule` enablement;
 - transition guards;
-- nested hierarchy.
-
----
-
-# Importing
-
-```luau
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-
-local FSM = require(ReplicatedStorage.Shared.Kernel.FSM)
-```
-
----
-
-# Relationship to Other Kernel Modules
-
-# Relationship to `Context`
-
-Each mode owns a scoped `Context`.
-
-Dependencies provided inside a mode become active only while that mode is active.
-
-This allows:
-
-- hierarchical dependency injection;
-- state-local services;
-- scoped cleanup ownership.
-
----
-
-# Relationship to `Task`
-
-Each mode owns a `Task.TaskGroup`.
-
-Tasks started within a mode can automatically cancel on exit.
-
----
-
-# Relationship to `Rule`
-
-Rules naturally compose with FSM transitions.
-
-Common patterns include:
-
-- guarded transitions;
-- cooldown transitions;
-- async transition orchestration;
-- serialized actions.
-
----
-
-# Relationship to `Signal`
-
-FSM exposes lifecycle signals:
-
-- transitions;
-- active mode changes;
-- updates.
-
-These integrate naturally with reactive systems.
-
----
-
-# Relationship to `Store`
-
-FSM exposes reactive stores representing:
-
-- active state;
-- mode activity;
-- transition state.
-
----
-
-# Relationship to `ErrorHandler`
-
-Lifecycle callback failures route through `ErrorHandler`.
-
-This includes:
-
-- enter callbacks;
-- exit callbacks;
-- update callbacks;
-- guard callbacks;
-- tracer callbacks.
-
-Usage errors still raise immediately.
-
----
-
-# Exported Types
-
-# `FSM.FSM<ContextValue>`
-
-```luau
-type FSM<ContextValue> = opaque
-```
-
-Primary finite-state-machine handle.
-
-Owns:
-
-- mode graph;
-- transition policy;
-- active path;
-- lifecycle;
-- scoped resources;
-- guards;
-- history;
+- transition history;
+- transition signals;
+- active-state stores;
+- update loops;
+- snapshots;
 - tracing;
-- destruction.
+- local runtime error policy.
+
+Runtime lifecycle failures route through `ErrorHandler.Report(errorInfo, policy?)` or `ErrorHandler.Protect` according to the failure boundary.
+
+Usage errors raise immediately through `ErrorHandler.RaiseUsageError`.
 
 ---
 
-# `FSM.Mode<ContextValue>`
+## Exported Types
+
+## `FSM<ContextValue>`
+
+The primary machine handle.
 
 ```luau
-type Mode<ContextValue> = opaque
+type FSM<ContextValue> = {
+    Context: (self: FSM<ContextValue>) -> Context.Context<ContextValue>,
+    Mode: (self: FSM<ContextValue>, name: string, builder: ((mode: Mode<ContextValue>) -> ())?) -> Mode<ContextValue>,
+    Start: (self: FSM<ContextValue>, name: string) -> (),
+    Switch: (self: FSM<ContextValue>, name: string, opts: SwitchOptions?) -> (),
+    Current: (self: FSM<ContextValue>) -> string,
+    Path: (self: FSM<ContextValue>) -> { string },
+    Destroy: (self: FSM<ContextValue>) -> (),
+}
 ```
 
-Represents one state node.
-
-Modes may be:
-
-- root modes;
-- nested child modes;
-- active;
-- inactive;
-- destroyed.
+The full exported type includes inspection, history, snapshot, transition, policy, and store APIs.
 
 ---
 
-# `FSM.Policy`
+## `Mode<ContextValue>`
+
+A registered state node.
+
+```luau
+type Mode<ContextValue> = {
+    Name: (self: Mode<ContextValue>) -> string,
+    OnEnter: (self: Mode<ContextValue>, fn: (ctx: Context.Context<ContextValue>, frame: TransitionFrame) -> any) -> Mode<ContextValue>,
+    OnExit: (self: Mode<ContextValue>, fn: (ctx: Context.Context<ContextValue>, frame: TransitionFrame) -> any) -> Mode<ContextValue>,
+    OnUpdate: (self: Mode<ContextValue>, fn: (ctx: Context.Context<ContextValue>, dt: number, frame: UpdateFrame) -> ()) -> Mode<ContextValue>,
+    Add: (self: Mode<ContextValue>, resource: any) -> Mode<ContextValue>,
+    Provide: (self: Mode<ContextValue>, providerOrValues: any) -> Mode<ContextValue>,
+    Guard: (self: Mode<ContextValue>, to: string, guard: any, opts: GuardOptions?) -> Mode<ContextValue>,
+}
+```
+
+Modes are configured before start. Active mode resources are owned until the mode exits or the FSM is destroyed.
+
+---
+
+## `Policy`
 
 ```luau
 type Policy = {
     SingleSwitchPerFrame: boolean,
     CancelTasksOnExit: boolean,
-    ExitOrdering: FSM.ExitOrdering,
-    Deferral: FSM.Deferral,
-    ErrorPolicy: string?,
+    ExitOrdering: ExitOrdering,
+    Deferral: Deferral,
+    ErrorPolicy: ErrorHandler.Policy?,
     Trace: boolean,
     Tag: string?,
 }
 ```
 
-Defines transition behavior.
+`PartialPolicy` is the same shape with optional fields.
+
+Use `FSM.DefaultPolicy()` to inspect defaults.
+
+Use `FSM.ValidatePolicy(policy)` before accepting untrusted policy data.
 
 ---
 
-# `FSM.PartialPolicy`
+## `ExitOrdering`
 
 ```luau
-type PartialPolicy = {
-    SingleSwitchPerFrame: boolean?,
-    CancelTasksOnExit: boolean?,
-    ExitOrdering: FSM.ExitOrdering?,
-    Deferral: FSM.Deferral?,
-    ErrorPolicy: string?,
-    Trace: boolean?,
-    Tag: string?,
-}
+type ExitOrdering = "LeafFirst" | "ParentFirst"
 ```
 
-Used for partial updates.
+| Value | Meaning |
+|---|---|
+| `LeafFirst` | Exit deepest active child before its parent. |
+| `ParentFirst` | Exit parent before its active children. |
 
----
-
-# `FSM.ExitOrdering`
+Use values from:
 
 ```luau
 FSM.ExitOrdering.LeafFirst
 FSM.ExitOrdering.ParentFirst
 ```
 
-Controls hierarchical exit ordering.
-
 ---
 
-# `FSM.Deferral`
+## `Deferral`
+
+```luau
+type Deferral = "Queue" | "Drop"
+```
+
+Controls what happens when a transition is requested while another transition is already executing.
+
+| Value | Meaning |
+|---|---|
+| `Queue` | Queue the conflicting request. |
+| `Drop` | Ignore the conflicting request. |
+
+Use values from:
 
 ```luau
 FSM.Deferral.Queue
 FSM.Deferral.Drop
 ```
 
-Controls transition deferral semantics.
-
 ---
 
-# `FSM.SwitchOptions`
+## `SwitchOptions`
 
 ```luau
 type SwitchOptions = {
@@ -283,24 +157,11 @@ type SwitchOptions = {
 }
 ```
 
-Transition options.
+Options passed to `fsm:Switch`, `fsm:SwitchToHistory`, and `fsm:Restore`.
 
 ---
 
-# `FSM.Snapshot`
-
-```luau
-type Snapshot = {
-    ActivePath: { string },
-    History: { [string]: string },
-}
-```
-
-Serializable FSM snapshot.
-
----
-
-# `FSM.TransitionFrame`
+## `TransitionFrame`
 
 ```luau
 type TransitionFrame = {
@@ -313,11 +174,11 @@ type TransitionFrame = {
 }
 ```
 
-Represents one active transition execution.
+Passed to enter, exit, provider, factory, and guard callbacks.
 
 ---
 
-# `FSM.TransitionEvent`
+## `TransitionEvent`
 
 ```luau
 type TransitionEvent = {
@@ -328,134 +189,78 @@ type TransitionEvent = {
 }
 ```
 
-Transition signal payload.
+Payload emitted by `TransitionSignal` and `fsm:OnTransition`.
 
 ---
 
-# `FSM.TraceEvent`
-
-```luau
-type TraceEvent = {
-    Event: string,
-    Tag: string?,
-    From: string?,
-    To: string?,
-}
-```
-
-Tracing payload.
-
----
-
-# `FSM.GuardOptions`
+## `GuardOptions`
 
 ```luau
 type GuardOptions = {
     Priority: number?,
     Reason: string?,
-    Data: unknown?,
     Defer: boolean?,
+    Data: unknown?,
 }
 ```
 
-Guard configuration.
+Controls a mode guard transition.
+
+`Priority` sorts function guards before evaluation. Higher priority runs first. Ties preserve insertion order.
+
+`Defer = true` schedules the guard-triggered switch through `Scheduler.Defer`.
 
 ---
 
-# `FSM.UpdateFrame`
+## Constructors and Module Functions
 
-```luau
-type UpdateFrame = {
-    Mode: string,
-    StartedAt: number,
-}
-```
-
-Per-update lifecycle payload.
-
----
-
-# Public Constants
-
-# `FSM.ExitOrdering`
-
-Controls hierarchical exit ordering.
-
-| Value | Meaning |
-|---|---|
-| `LeafFirst` | Exit deepest active child first. |
-| `ParentFirst` | Exit parent before children. |
-
----
-
-# `FSM.Deferral`
-
-Controls transition conflict behavior.
-
-| Value | Meaning |
-|---|---|
-| `Queue` | Queue transition requests. |
-| `Drop` | Ignore conflicting transition requests. |
-
----
-
-# Constructors
-
-# `FSM.New`
+## `FSM.New`
 
 ```luau
 FSM.New<ContextValue>(
-    contextOrValues: ContextValue,
+    contextOrValues: Context.Context<ContextValue> | { [any]: any },
     policyOverrides: FSM.PartialPolicy?
 ): FSM.FSM<ContextValue>
 ```
 
-Creates a new finite-state-machine.
+Creates a new FSM.
 
-## Parameters
+If `contextOrValues` is already a `Context`, the FSM uses it directly.
 
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `contextOrValues` | `ContextValue` | Yes | Root context values. |
-| `policyOverrides` | `FSM.PartialPolicy?` | No | Optional policy overrides. |
+If `contextOrValues` is a table, the FSM creates a root context with `Context.Root(contextOrValues)`.
 
-## Returns
+### Usage Errors
 
-| Type | Description |
-|---|---|
-| `FSM.FSM<ContextValue>` | New FSM instance. |
-
-## Example
-
-```luau
-local machine = FSM.New({
-    Player = player,
-})
+```text
+FSM.New: ctx must be a table or Context
+FSM.New: <policy validation message>
 ```
 
 ---
 
-# `FSM.IsFSM`
+## `FSM.IsFSM`
 
 ```luau
 FSM.IsFSM(value: unknown): boolean
 ```
 
-Returns whether a value is a live FSM handle.
+Returns whether `value` is an FSM handle created by this module.
+
+This is an identity predicate, not an operational-liveness predicate.
 
 ---
 
-# `FSM.IsMode`
+## `FSM.IsMode`
 
 ```luau
 FSM.IsMode(value: unknown): boolean
 ```
 
-Returns whether a value is a live mode handle.
+Returns whether `value` is a mode handle created by this module.
 
 ---
 
-# `FSM.DefaultPolicy`
+## `FSM.DefaultPolicy`
 
 ```luau
 FSM.DefaultPolicy(): FSM.Policy
@@ -463,7 +268,7 @@ FSM.DefaultPolicy(): FSM.Policy
 
 Returns a fresh default policy snapshot.
 
-## Default Values
+Current defaults:
 
 ```luau
 {
@@ -479,247 +284,452 @@ Returns a fresh default policy snapshot.
 
 ---
 
-# `FSM.ValidatePolicy`
+## `FSM.ValidatePolicy`
 
 ```luau
-FSM.ValidatePolicy(
-    policy: FSM.PartialPolicy
-): (boolean, string?)
+FSM.ValidatePolicy(policy: FSM.PartialPolicy): (boolean, string?)
 ```
 
-Validates policy structure.
+Validates policy data without mutating an FSM.
 
-Returns:
+Returns `true, nil` when valid or `false, message` when invalid.
+
+---
+
+## `FSM.SetTracer`
 
 ```luau
-(valid, message)
+FSM.SetTracer(tracer: ((FSM.FSMTraceEvent) -> ())?): ()
+```
+
+Installs or removes the global FSM tracer.
+
+Tracer failures route through `ErrorHandler.Protect`.
+
+---
+
+## FSM Instance Methods
+
+## `fsm:Context`
+
+```luau
+fsm:Context(): Context.Context<ContextValue>
+```
+
+Returns the root context owned or used by the FSM.
+
+---
+
+## `fsm:Mode`
+
+```luau
+fsm:Mode(name: string, builder: ((mode: FSM.Mode<ContextValue>) -> ())?): FSM.Mode<ContextValue>
+```
+
+Creates or retrieves a mode by name.
+
+If `builder` is provided, it is called with the mode immediately.
+
+Mode names may use dot notation. When a parent mode with the corresponding prefix exists, the implementation treats it as a hierarchy path.
+
+```luau
+local machine = FSM.New({ Player = player })
+
+machine:Mode("Combat")
+machine:Mode("Combat.Attacking")
+```
+
+You may also establish parent-child relationships explicitly with `parentMode:Add(childMode)`.
+
+---
+
+## `fsm:Start`
+
+```luau
+fsm:Start(name: string): ()
+```
+
+Starts the FSM at the given mode.
+
+Starting enters the full path from root to leaf and fires the initial transition event.
+
+### Usage Errors
+
+```text
+FSM.Start: FSM is destroyed
+FSM.Start: already started
+FSM.Start: mode '<name>' not registered
+FSM.Start: guard in mode '<mode>' targets unregistered mode '<target>'
 ```
 
 ---
 
-# `FSM.SetTracer`
+## `fsm:Switch`
 
 ```luau
-FSM.SetTracer(
-    tracer: ((FSM.TraceEvent) -> ())?
-): ()
+fsm:Switch(name: string, opts: FSM.SwitchOptions?): ()
 ```
 
-Sets the global tracing callback.
+Requests a transition to another registered mode.
 
-Passing `nil` disables tracing.
+If `opts.Immediate` is true, the transition executes immediately unless another transition is already executing.
 
-Tracer failures route through `ErrorHandler`.
+Otherwise transition timing follows `SingleSwitchPerFrame` and `Deferral` policy.
 
 ---
 
-# Mode Construction
-
-# `fsm:Mode`
+## `fsm:CanSwitch`
 
 ```luau
-fsm:Mode(
-    name: string,
-    builder: ((FSM.Mode<ContextValue>) -> ())?
-): FSM.Mode<ContextValue>
+fsm:CanSwitch(name: string): boolean
 ```
 
-Creates or retrieves a mode.
+Returns whether the FSM is started, not destroyed, the target mode exists, and the target is not already the current leaf.
 
-## Parameters
+---
 
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `name` | `string` | Yes | Mode name. |
-| `builder` | `((Mode) -> ())?` | No | Declarative mode builder. |
-
-## Example
+## `fsm:Current`
 
 ```luau
-fsm:Mode("Idle", function(mode)
-    mode:OnEnter(function(context)
-        print("entered idle")
-    end)
-end)
+fsm:Current(): string
+```
+
+Returns the active leaf mode name, or an empty string when no mode is active.
+
+---
+
+## `fsm:IsActive`
+
+```luau
+fsm:IsActive(name: string): boolean
+```
+
+Returns whether the named mode appears anywhere in the active path.
+
+---
+
+## `fsm:InMode`
+
+```luau
+fsm:InMode(name: string): boolean
+```
+
+Returns whether the named mode is the active leaf mode.
+
+---
+
+## `fsm:Path`
+
+```luau
+fsm:Path(): { string }
+```
+
+Returns a clone of the active path.
+
+---
+
+## `fsm:History`
+
+```luau
+fsm:History(parentName: string): string?
+```
+
+Returns the last active child recorded for `parentName`.
+
+---
+
+## `fsm:SwitchToHistory`
+
+```luau
+fsm:SwitchToHistory(parentName: string, opts: FSM.SwitchOptions?): ()
+```
+
+Switches to the remembered child for `parentName`, if one exists.
+
+---
+
+## `fsm:ClearHistory`
+
+```luau
+fsm:ClearHistory(parentName: string?): ()
+```
+
+Clears one history entry or all history entries.
+
+---
+
+## `fsm:Snapshot`
+
+```luau
+fsm:Snapshot(opts: FSM.SnapshotOptions?): FSM.Snapshot
+```
+
+Returns a snapshot of active path and history.
+
+The current implementation records history regardless of `SnapshotOptions`.
+
+---
+
+## `fsm:Restore`
+
+```luau
+fsm:Restore(snapshot: FSM.Snapshot, opts: FSM.SwitchOptions?): ()
+```
+
+Restores history and switches to the snapshot leaf when possible.
+
+---
+
+## `fsm:OnTransition`
+
+```luau
+fsm:OnTransition(fn: (event: FSM.TransitionEvent) -> ()): Connection.Connection
+```
+
+Connects a transition listener.
+
+---
+
+## `fsm:WaitForTransition`
+
+```luau
+fsm:WaitForTransition(): FSM.TransitionEvent
+```
+
+Yields until the next transition event.
+
+If the transition signal is destroyed while waiting, this raises:
+
+```text
+FSM.WaitForTransition: FSM destroyed
 ```
 
 ---
 
-# `fsm:HasMode`
+## `fsm:Policy`
 
 ```luau
-fsm:HasMode(name: string): boolean
+fsm:Policy(opts: FSM.PartialPolicy): FSM.FSM<ContextValue>
 ```
 
-Returns whether the mode exists.
+Applies policy overrides before start.
+
+Policy cannot be changed after the FSM starts.
 
 ---
 
-# `fsm:GetMode`
+## `fsm:IsStarted`
 
 ```luau
-fsm:GetMode(name: string): FSM.Mode<ContextValue>?
+fsm:IsStarted(): boolean
 ```
 
-Returns a mode by name.
+Returns whether the FSM has started.
 
 ---
 
-# Mode APIs
+## `fsm:IsDestroyed`
 
-# `mode:Name`
+```luau
+fsm:IsDestroyed(): boolean
+```
+
+Returns whether the FSM is destroyed.
+
+---
+
+## `fsm:IsActiveStore`
+
+```luau
+fsm:IsActiveStore(name: string): Store.ReadableStore<boolean>
+```
+
+Returns a readable store that tracks whether the named mode is currently active anywhere in the active path.
+
+---
+
+## `fsm:Destroy`
+
+```luau
+fsm:Destroy(): ()
+```
+
+Destroys the FSM.
+
+Destruction exits active modes, destroys active contexts, disables attached rules, cancels mode task groups, destroys transition signal, destroys active-state stores, and marks modes destroyed.
+
+Destruction is idempotent.
+
+---
+
+## Public Properties
+
+## `fsm.ActiveStore`
+
+```luau
+fsm.ActiveStore: Store.ReadableStore<string>
+```
+
+Readable store containing the current active leaf mode name.
+
+---
+
+## `fsm.TransitionSignal`
+
+```luau
+fsm.TransitionSignal: Signal.Signal<FSM.TransitionEvent>
+```
+
+Signal fired after transitions.
+
+---
+
+## Mode Methods
+
+## `mode:Name`
 
 ```luau
 mode:Name(): string
 ```
 
-Returns the mode name.
+Returns the mode registration name.
 
 ---
 
-# `mode:Parent`
+## `mode:Parent`
 
 ```luau
 mode:Parent(): FSM.Mode<ContextValue>?
 ```
 
-Returns the parent mode.
+Returns the explicit parent mode, if one exists.
 
 ---
 
-# `mode:OnEnter`
+## `mode:OnEnter`
 
 ```luau
-mode:OnEnter(
-    callback: (
-        Context.Context<any>,
-        FSM.TransitionFrame
-    ) -> unknown
-): FSM.Mode<ContextValue>
+mode:OnEnter(fn: (ctx: Context.Context<ContextValue>, frame: FSM.TransitionFrame) -> any): FSM.Mode<ContextValue>
 ```
 
-Registers enter callback.
+Registers an enter callback.
 
-## Runtime Error Behavior
+Return behavior:
 
-Callback failures route through `ErrorHandler`.
+| Return value | Meaning |
+|---|---|
+| function | Active disposer run when the mode exits. |
+| `Task.Task` | Task tracked by the mode task group. |
+| anything else | Ignored. |
+
+Thrown callback failures route through FSM local error policy.
 
 ---
 
-# `mode:OnExit`
+## `mode:OnExit`
 
 ```luau
-mode:OnExit(
-    callback: (
-        Context.Context<any>,
-        FSM.TransitionFrame
-    ) -> unknown
-): FSM.Mode<ContextValue>
+mode:OnExit(fn: (ctx: Context.Context<ContextValue>, frame: FSM.TransitionFrame) -> any): FSM.Mode<ContextValue>
 ```
 
-Registers exit callback.
+Registers an exit callback.
+
+Exit callbacks may return disposer functions. Returned tasks are not awaited; async exit is intentionally unsupported and reported.
 
 ---
 
-# `mode:OnUpdate`
+## `mode:OnUpdate`
 
 ```luau
-mode:OnUpdate(
-    callback: (
-        Context.Context<any>,
-        number,
-        FSM.UpdateFrame
-    ) -> ()
-): FSM.Mode<ContextValue>
+mode:OnUpdate(fn: (ctx: Context.Context<ContextValue>, dt: number, frame: FSM.UpdateFrame) -> ()): FSM.Mode<ContextValue>
 ```
 
-Registers update callback.
+Registers a per-step update callback active only while the mode is active.
 
-Update callbacks typically run from heartbeat/update integration.
+Updates are connected through `Scheduler.OnStep`.
 
 ---
 
-# `mode:Add`
+## `mode:Add`
 
 ```luau
-mode:Add(resource: unknown): FSM.Mode<ContextValue>
+mode:Add(resource: any): FSM.Mode<ContextValue>
 ```
 
-Adds cleanup-owned resource.
+Adds a resource to the mode.
 
-Resources are destroyed/disconnected on mode exit.
+Accepted resources:
+
+| Resource | Behavior |
+|---|---|
+| `Rule.Rule` | Enabled with the mode context on enter; disabled on exit. |
+| `Task.Task` | Added to the mode task group. |
+| `FSM.Mode` | Added as an explicit child mode. |
+| function | Stored as a factory; called with active mode context and transition frame on enter. |
 
 ---
 
-# `mode:Provide`
+## `mode:Provide`
 
 ```luau
-mode:Provide(
-    providerOrValues: unknown
-): FSM.Mode<ContextValue>
+mode:Provide(providerOrValues: any): FSM.Mode<ContextValue>
 ```
 
-Adds scoped context values/providers.
+Provides mode-scoped context values.
+
+If passed a table, the table is layered into the active mode context.
+
+If passed a function, the function receives the root context and transition frame and may return values plus an optional cleanup callback.
 
 ---
 
-# `mode:Guard`
+## `mode:Guard`
 
 ```luau
-mode:Guard(
-    to: string,
-    guard: Store.ReadableStore<boolean>
-        | ((Context.Context<any>, FSM.TransitionFrame) -> boolean),
-    options: FSM.GuardOptions?
-): FSM.Mode<ContextValue>
+mode:Guard(to: string, guard: Store.ReadableStore<boolean> | ((ctx: Context.Context<ContextValue>, frame: FSM.TransitionFrame) -> boolean), opts: FSM.GuardOptions?): FSM.Mode<ContextValue>
 ```
 
-Adds transition guard.
+Adds a transition guard from this mode to another mode.
 
-## Guard Semantics
+Store guards subscribe while the mode is active.
 
-Guards may be:
+Function guards are evaluated when the mode enters.
 
-- reactive stores;
-- callback predicates.
-
-False guards block transitions.
-
-Guard failures route through `ErrorHandler`.
+`opts.Priority`, `opts.Reason`, `opts.Defer`, and `opts.Data` are validated when the guard is registered.
 
 ---
 
-# `mode:TaskGroup`
+## `mode:TaskGroup`
 
 ```luau
 mode:TaskGroup(): Task.TaskGroup
 ```
 
-Returns the mode-owned task group.
+Returns the mode task group, creating it if needed.
 
 ---
 
-# `mode:Tag`
+## `mode:Tag`
 
 ```luau
 mode:Tag(label: string): FSM.Mode<ContextValue>
 ```
 
-Attaches metadata label.
+Sets a human-readable label.
 
 ---
 
-# `mode:IsActive`
+## `mode:IsActive`
 
 ```luau
 mode:IsActive(): boolean
 ```
 
-Returns whether the mode is active.
+Returns whether the mode appears in the active path.
 
 ---
 
-# `mode:IsDestroyed`
+## `mode:IsDestroyed`
 
 ```luau
 mode:IsDestroyed(): boolean
@@ -729,602 +739,101 @@ Returns whether the mode is destroyed.
 
 ---
 
-# `mode:Destroy`
+## `mode:Destroy`
 
 ```luau
 mode:Destroy(): ()
 ```
 
-Destroys the mode.
+Destroys an inactive mode.
 
-Destroying an active mode exits it first.
+Active modes cannot be destroyed directly.
 
 ---
 
-# Transition APIs
+## Complex Behavior
 
-# `fsm:Start`
+### Transition path calculation
+
+FSM computes the path to the target mode, finds the lowest common ancestor, exits modes outside the shared path, then enters modes along the new path.
+
+### History
+
+When exiting a child mode, FSM records it as the last active child of its parent. `SwitchToHistory` uses that record.
+
+### Rules belong to modes
+
+Rules are attached through `mode:Add(rule)`. The mode owns rule enablement and disablement.
+
+### Tasks belong to modes
+
+Tasks added to a mode are owned by the mode task group. When `CancelTasksOnExit` is true, exiting the mode cancels owned tasks.
+
+### Context is scoped per active mode
+
+Mode providers create layered contexts while the mode is active. Exiting the mode destroys the active mode context.
+
+---
+
+## Gotchas
+
+### Start only once
+
+An FSM cannot be started twice.
+
+### Policy must be configured before start
+
+`fsm:Policy` raises after start.
+
+### `Switch` to current leaf is ignored
+
+Switching to the already-current leaf mode is a no-op.
+
+### Function guards only evaluate on enter
+
+Store guards can trigger later while active. Function guards are evaluated when entering the mode.
+
+### Async exit is not supported
+
+`OnExit` returning a task is reported as ignored. Use cleanup functions for exit teardown.
+
+---
+
+## Example
 
 ```luau
-fsm:Start(name: string): ()
-```
+local machine = FSM.New({
+    Player = player,
+})
 
-Starts the FSM in the specified mode.
+local idle = machine:Mode("Idle")
+local combat = machine:Mode("Combat")
+local attacking = machine:Mode("Combat.Attacking")
 
-May only be called once.
+combat:Add(attacking)
 
----
-
-# `fsm:Switch`
-
-```luau
-fsm:Switch(
-    name: string,
-    options: FSM.SwitchOptions?
-): ()
-```
-
-Transitions to another mode.
-
-## Behavior
-
-Transitions:
-
-1. validate guards;
-2. compute exit path;
-3. execute exits;
-4. execute enters;
-5. update active path;
-6. fire transition signals.
-
----
-
-# `fsm:CanSwitch`
-
-```luau
-fsm:CanSwitch(name: string): boolean
-```
-
-Returns whether transition is currently allowed.
-
----
-
-# `fsm:Current`
-
-```luau
-fsm:Current(): string
-```
-
-Returns current active leaf mode.
-
----
-
-# `fsm:IsActive`
-
-```luau
-fsm:IsActive(name: string): boolean
-```
-
-Returns whether a mode is currently active.
-
----
-
-# `fsm:InMode`
-
-```luau
-fsm:InMode(name: string): boolean
-```
-
-Alias for `IsActive`.
-
----
-
-# `fsm:Path`
-
-```luau
-fsm:Path(): { string }
-```
-
-Returns current active hierarchical path.
-
----
-
-# History APIs
-
-# `fsm:History`
-
-```luau
-fsm:History(parentName: string): string?
-```
-
-Returns remembered child history for parent mode.
-
----
-
-# `fsm:SwitchToHistory`
-
-```luau
-fsm:SwitchToHistory(
-    parentName: string,
-    options: FSM.SwitchOptions?
-): ()
-```
-
-Transitions to remembered child history.
-
----
-
-# `fsm:ClearHistory`
-
-```luau
-fsm:ClearHistory(parentName: string?): ()
-```
-
-Clears transition history.
-
----
-
-# Snapshot APIs
-
-# `fsm:Snapshot`
-
-```luau
-fsm:Snapshot(options: unknown?): FSM.Snapshot
-```
-
-Captures current FSM state.
-
-Includes:
-
-- active path;
-- transition history.
-
----
-
-# `fsm:Restore`
-
-```luau
-fsm:Restore(
-    snapshot: FSM.Snapshot,
-    options: FSM.SwitchOptions?
-): ()
-```
-
-Restores FSM state from snapshot.
-
----
-
-# Reactive APIs
-
-# `fsm:OnTransition`
-
-```luau
-fsm:OnTransition(
-    callback: (FSM.TransitionEvent) -> ()
-): Connection.Connection
-```
-
-Subscribes to transition events.
-
----
-
-# `fsm:WaitForTransition`
-
-```luau
-fsm:WaitForTransition(): FSM.TransitionEvent
-```
-
-Yields until next transition occurs.
-
----
-
-# `fsm:IsActiveStore`
-
-```luau
-fsm:IsActiveStore(
-    name: string
-): Store.ReadableStore<boolean>
-```
-
-Returns reactive activity store for a mode.
-
----
-
-# `fsm.ActiveStore`
-
-```luau
-fsm.ActiveStore
-```
-
-Reactive store of current active leaf mode.
-
----
-
-# `fsm.TransitionSignal`
-
-```luau
-fsm.TransitionSignal
-```
-
-Reactive transition signal.
-
----
-
-# Policy APIs
-
-# `fsm:Policy`
-
-```luau
-fsm:Policy(
-    policy: FSM.PartialPolicy
-): FSM.FSM<ContextValue>
-```
-
-Applies policy updates.
-
-Returns self for chaining.
-
----
-
-# Lifecycle APIs
-
-# `fsm:IsStarted`
-
-```luau
-fsm:IsStarted(): boolean
-```
-
-Returns whether FSM has started.
-
----
-
-# `fsm:IsDestroyed`
-
-```luau
-fsm:IsDestroyed(): boolean
-```
-
-Returns whether FSM has been destroyed.
-
----
-
-# `fsm:Destroy`
-
-```luau
-fsm:Destroy(): ()
-```
-
-Destroys the FSM.
-
-## Behavior
-
-Destroying an FSM:
-
-1. exits active modes;
-2. cancels mode task groups;
-3. disconnects signals;
-4. destroys contexts;
-5. clears guards;
-6. clears history;
-7. destroys owned resources.
-
-Destruction is idempotent.
-
----
-
-# Transition Semantics
-
-This is one of the most important FSM behaviors.
-
-# Hierarchical Exit Ordering
-
-Transitions compute the divergence point between:
-
-- current path;
-- target path.
-
-Only necessary exits and enters occur.
-
----
-
-# LeafFirst
-
-```luau
-FSM.ExitOrdering.LeafFirst
-```
-
-Deepest child exits first.
-
-Typical hierarchical behavior.
-
----
-
-# ParentFirst
-
-```luau
-FSM.ExitOrdering.ParentFirst
-```
-
-Parents exit before descendants.
-
-Useful for some teardown systems.
-
----
-
-# Transition Deferral
-
-Conflicting transitions may:
-
-- queue;
-- drop.
-
-depending on policy.
-
----
-
-# Single Switch Per Frame
-
-When enabled:
-
-```luau
-SingleSwitchPerFrame = true
-```
-
-only one transition may occur per frame.
-
-This prevents recursive transition storms.
-
----
-
-# Task Cancellation Semantics
-
-When:
-
-```luau
-CancelTasksOnExit = true
-```
-
-mode-owned tasks cancel automatically on exit.
-
-This is extremely important for async correctness.
-
----
-
-# Runtime Error Semantics
-
-# Usage Errors
-
-Usage errors raise immediately.
-
-Examples:
-
-- unknown mode;
-- duplicate mode;
-- invalid policy;
-- invalid transition target;
-- destroyed FSM usage.
-
----
-
-# Runtime Failures
-
-Lifecycle callback failures route through `ErrorHandler`.
-
-This includes:
-
-- enter callbacks;
-- exit callbacks;
-- update callbacks;
-- guards;
-- tracers.
-
-One failing callback does not corrupt transition state.
-
----
-
-# Tracing
-
-Tracing is optional and global.
-
-Trace events include:
-
-- event kind;
-- source mode;
-- target mode;
-- metadata tag.
-
-Tracer failures route through `ErrorHandler`.
-
----
-
-# Gotchas
-
-# Modes Are Hierarchical
-
-Transitions may affect multiple modes simultaneously.
-
----
-
-# Enter/Exit Order Matters
-
-Nested modes may rely on deterministic ordering.
-
-Choose policy intentionally.
-
----
-
-# Guards Should Be Pure
-
-Guards should not mutate FSM state.
-
----
-
-# Async Tasks Must Be Owned
-
-Prefer mode-owned task groups instead of unmanaged async work.
-
----
-
-# Destroying FSM Cancels Mode Resources
-
-Do not keep stale references to destroyed mode-owned resources.
-
----
-
-# Best Practices
-
-# Prefer Declarative Builders
-
-Good:
-
-```luau
-fsm:Mode("Combat", function(mode)
-    mode:OnEnter(...)
-    mode:OnExit(...)
-end)
-```
-
-Avoid scattered imperative registration.
-
----
-
-# Prefer Hierarchical Modes
-
-Good hierarchy:
-
-```text
-Gameplay
-├─ Combat
-├─ Inventory
-└─ Dialogue
-```
-
-Avoid flat giant state lists.
-
----
-
-# Use Guards For Admission Logic
-
-Good:
-
-```luau
-mode:Guard("Combat", staminaStore)
-```
-
-Avoid manual transition checks everywhere.
-
----
-
-# Use Context For Scoped Dependencies
-
-Modes should provide dependencies locally when possible.
-
----
-
-# Use Task Groups For Async Lifecycle Ownership
-
-Mode-owned async work should cancel automatically on exit.
-
----
-
-# Full Example: Basic FSM
-
-```luau
-local machine = FSM.New({})
-
-machine:Mode("Idle", function(mode)
-    mode:OnEnter(function()
-        print("entered idle")
-    end)
+idle:OnEnter(function(context, frame)
+    print("entered idle")
 end)
 
-machine:Mode("Combat", function(mode)
-    mode:OnEnter(function()
-        print("entered combat")
-    end)
+combat:Provide({
+    IsInCombat = true,
+})
+
+combat:OnEnter(function(context, frame)
+    print("entered combat")
+
+    return function()
+        print("leaving combat")
+    end
 end)
+
+combat:Guard("Idle", shouldLeaveCombatStore, {
+    Reason = "CombatEnded",
+})
 
 machine:Start("Idle")
-machine:Switch("Combat")
+machine:Switch("Combat.Attacking", {
+    Reason = "AttackStarted",
+})
 ```
-
----
-
-# Full Example: Hierarchical Modes
-
-```text
-Gameplay
-├─ Exploration
-└─ Combat
-    ├─ Melee
-    └─ Ranged
-```
-
-Transitions only enter/exit affected branches.
-
----
-
-# Full Example: Guarded Transition
-
-```luau
-combatMode:Guard("Inventory", function(context)
-    return not context:Get("InDanger")
-end)
-```
-
----
-
-# Full Example: Reactive Activity
-
-```luau
-local combatActive = machine:IsActiveStore("Combat")
-
-combatActive:Subscribe(function(active)
-    print(active)
-end)
-```
-
----
-
-# Full Example: Mode-Owned Tasks
-
-```luau
-mode:OnEnter(function(context)
-    local taskGroup = mode:TaskGroup()
-
-    taskGroup:Spawn(function()
-        while true do
-            task.wait(1)
-        end
-    end)
-end)
-```
-
-The task cancels automatically on exit.
-
----
-
-# Full Example: Snapshot/Restore
-
-```luau
-local snapshot = machine:Snapshot()
-
-machine:Restore(snapshot)
-```
-
----
-
-# Summary
-
-Use `FSM` whenever systems need deterministic hierarchical state orchestration.
-
-Use:
-
-- modes for lifecycle ownership;
-- guards for admission control;
-- contexts for scoped dependency injection;
-- task groups for async ownership;
-- stores/signals for reactive observation;
-- snapshots/history for restoration flows.
-
-The result is a declarative hierarchical state-machine infrastructure integrated with the entire Kernel architecture.
