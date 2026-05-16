@@ -4,43 +4,11 @@ local Factories = {}
 
 local ErrorHandler = require(script.Parent.Parent.ErrorHandler)
 local Records = require(script.Parent._Records)
-local Notifications = require(script.Parent._Notifications)
 local Types = require(script.Parent._Types)
 local Validation = require(script.Parent._Validation)
 
 type ReadableStore<Value> = Types.ReadableStore<Value>
-type WritableStore<Value> = Types.WritableStore<Value>
-type ValueOptions<Value> = Types.ValueOptions<Value>
 type DeriveOptions<Value> = Types.DeriveOptions<Value>
-type StoreRecord = Types.StoreRecord
-
-function Factories.Value<Value>(initialValue: Value, options: ValueOptions<Value>?): WritableStore<Value>
-	local valueOptions = Validation.GetValidatedValueOptions("Store.Value", options)
-
-	Validation.EnsureNameCanBeRegistered("Store.Value", valueOptions.Name, valueOptions.ReplaceName)
-
-	local storeHandle = Records.CreateStoreHandle("value")
-	local storeRecord = Records.GetRequiredStoreRecord(storeHandle, "Store.Value: failed to create store")
-
-	storeRecord.Value = initialValue
-	storeRecord.Name = valueOptions.Name
-	storeRecord.Equals = valueOptions.Equals
-
-	if valueOptions.Name ~= nil then
-		Records.RegisterNamedStore(valueOptions.Name, storeHandle)
-	end
-
-	return storeHandle :: WritableStore<Value>
-end
-
-function Factories.Const<Value>(value: Value): ReadableStore<Value>
-	local storeHandle = Records.CreateStoreHandle("const")
-	local storeRecord = Records.GetRequiredStoreRecord(storeHandle, "Store.Const: failed to create store")
-
-	storeRecord.Value = value
-
-	return storeHandle :: ReadableStore<Value>
-end
 
 function Factories.Derive<Value>(
 	computeValue: () -> Value,
@@ -63,14 +31,13 @@ function Factories.Derive<Value>(
 
 	Validation.EnsureNameCanBeRegistered("Store.Derive", valueOptions.Name, valueOptions.ReplaceName)
 
-	local initialComputeOk, initialValueOrError = pcall(computeValue)
+	local initialComputeSucceeded, initialValueOrError = pcall(computeValue)
 
-	if not initialComputeOk then
+	if not initialComputeSucceeded then
 		ErrorHandler.RaiseUsageError(`Store.Derive: initial compute failed: {tostring(initialValueOrError)}`)
 	end
 
 	local initialValue = initialValueOrError :: Value
-
 	local storeHandle = Records.CreateStoreHandle("derived")
 	local storeRecord = Records.GetRequiredStoreRecord(storeHandle, "Store.Derive: failed to create store")
 
@@ -79,10 +46,14 @@ function Factories.Derive<Value>(
 	storeRecord.Name = valueOptions.Name
 	storeRecord.Equals = valueOptions.Equals
 
-	for index, dependencyStore in dependencyHandles do
-		storeRecord.Dependencies[index] = dependencyStore
+	for dependencyIndex, dependencyStore in dependencyHandles do
+		storeRecord.Dependencies[dependencyIndex] = dependencyStore
 
-		local dependencyRecord = Records.GetRequiredStoreRecord(dependencyStore, "Store.Derive: dependency was destroyed")
+		local dependencyRecord = Records.GetRequiredStoreRecord(
+			dependencyStore,
+			"Store.Derive: dependency was destroyed"
+		)
+
 		table.insert(dependencyRecord.DerivedConsumers, storeHandle)
 	end
 
@@ -111,7 +82,11 @@ function Factories.Select<InputValue, SelectedValue>(
 	local capturedSourceStore = sourceStore
 
 	return Factories.Derive(function(): SelectedValue
-		local sourceRecord = Records.GetRequiredStoreRecord(capturedSourceStore, "Store.Select: source must be a live Store")
+		local sourceRecord = Records.GetRequiredStoreRecord(
+			capturedSourceStore,
+			"Store.Select: source must be a live Store"
+		)
+
 		return selectValue(sourceRecord.Value :: InputValue)
 	end, { sourceStore :: ReadableStore<any> }, if valuesAreEqual ~= nil then {
 		Equals = valuesAreEqual :: (any, any) -> boolean,
@@ -274,4 +249,3 @@ function Factories.Readonly<Value>(store: ReadableStore<Value>): ReadableStore<V
 end
 
 return table.freeze(Factories)
-

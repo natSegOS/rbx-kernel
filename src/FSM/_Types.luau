@@ -3,7 +3,6 @@
 local Connection = require(script.Parent.Parent.Connection)
 local Context = require(script.Parent.Parent.Context)
 local ErrorHandler = require(script.Parent.Parent.ErrorHandler)
-local Rule = require(script.Parent.Parent.Rule)
 local Signal = require(script.Parent.Parent.Signal)
 local Store = require(script.Parent.Parent.Store)
 local Task = require(script.Parent.Parent.Task)
@@ -125,7 +124,6 @@ export type Mode<Ctx> = {
 	Destroy: (self: Mode<Ctx>) -> (),
 }
 
-
 export type ExitOrderingSet = {
 	LeafFirst: "LeafFirst",
 	ParentFirst: "ParentFirst",
@@ -148,4 +146,3 @@ export type FSMModuleType = {
 }
 
 return table.freeze({})
-
