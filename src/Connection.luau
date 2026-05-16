@@ -95,7 +95,7 @@ function getConnectionPrivateStateOrRaiseInvalidHandleError(connectionHandle: Co
 		return connectionPrivateState
 	end
 
-	return raiseConnectionUsageError("Connection.Disconnect: invalid connection handle")
+	return raiseConnectionUsageError("Connection.Disconnect: invalid connection")
 end
 
 
@@ -182,4 +182,3 @@ ConnectionHandleMetatable = table.freeze({
 
 
 return table.freeze(Connection)
-
