@@ -103,7 +103,6 @@ export type Rule<ContextValue, Payload> = {
 	Run: (self: Rule<ContextValue, Payload>, effect: Effect<ContextValue, Payload>) -> Rule<ContextValue, Payload>,
 	Policy: (self: Rule<ContextValue, Payload>, policy: PartialPolicy) -> Rule<ContextValue, Payload>,
 	WithContext: (self: Rule<ContextValue, Payload>, context: Context.Context<ContextValue>) -> Rule<ContextValue, Payload>,
-	Attach: (self: Rule<ContextValue, Payload>, scope: unknown) -> Rule<ContextValue, Payload>,
 
 	Enable: (self: Rule<ContextValue, Payload>, context: Context.Context<ContextValue>?) -> Rule<ContextValue, Payload>,
 	Disable: (self: Rule<ContextValue, Payload>) -> (),
