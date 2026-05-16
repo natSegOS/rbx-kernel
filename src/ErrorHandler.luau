@@ -58,6 +58,7 @@ export type ErrorHandlerModule = {
 	GetReporter: () -> Reporter?,
 
 	Report: (errorInfo: ErrorInfo, policy: Policy?) -> (),
+	ReportWithPolicy: (errorInfo: ErrorInfo, policy: Policy) -> (),
 	Protect: <Result>(
 		callback: ProtectedCallback<Result>,
 		moduleName: string,
@@ -134,6 +135,10 @@ function ErrorHandler.Report(errorInfo: ErrorInfo, policy: Policy?): ()
 
 	callActiveReporterWithoutAllowingRecursiveReporterFailures(validatedErrorInfo)
 	applyPolicyToErrorInfo(validatedErrorInfo, policyForThisReport)
+end
+
+function ErrorHandler.ReportWithPolicy(errorInfo: ErrorInfo, policy: Policy): ()
+	ErrorHandler.Report(errorInfo, policy)
 end
 
 function ErrorHandler.Protect<Result>(
