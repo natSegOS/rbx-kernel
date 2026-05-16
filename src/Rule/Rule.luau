@@ -46,8 +46,4 @@ function Rule.SetTracer(tracer: ((TraceEvent) -> ())?): ()
 	Execution.SetTracer(tracer :: any)
 end
 
-function Rule._getAttachedRules(scope: unknown): { Rule<any, any> }
-	return Execution._getAttachedRules(scope) :: any
-end
-
 return table.freeze(Rule) :: RuleModule
