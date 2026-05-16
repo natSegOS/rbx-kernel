@@ -61,7 +61,6 @@ type RuleRecord = {
 	EffectFn: ((any, any, RuleFrame) -> any)?,
 	WithCtxHandle: any?,
 	EnableCtxHandle: any?,
-	AttachScope: any?,
 
 	Policy: PolicyRecord,
 
@@ -93,7 +92,6 @@ type RuleRecord = {
 -- ── Private storage ───────────────────────────────────────────────────────────
 
 local ruleRecords: { [any]: RuleRecord } = setmetatable({}, { __mode = "k" }) :: any
-local attachedRulesByScope: { [any]: { any } } = setmetatable({}, { __mode = "k" }) :: any
 
 -- ── Tracer ────────────────────────────────────────────────────────────────────
 
@@ -514,7 +512,6 @@ function Rule.New<Ctx, Payload>(name: string): Rule<Ctx, Payload>
 		EffectFn = nil,
 		WithCtxHandle = nil,
 		EnableCtxHandle = nil,
-		AttachScope = nil,
 		Policy = Policy.createDefaultPolicy(),
 		SignalConn = nil,
 		GuardWatchConn = nil,
@@ -559,10 +556,6 @@ function Rule.SetTracer(fn: ((TraceEvent) -> ())?): ()
 		ErrorHandler.RaiseUsageError("Rule.SetTracer: fn must be a function or nil")
 	end
 	activeTracer = fn
-end
-
-function Rule._getAttachedRules(scope: any): { Rule<any, any> }
-	return attachedRulesByScope[scope] or {}
 end
 
 -- ── Instance methods ──────────────────────────────────────────────────────────
@@ -644,23 +637,6 @@ function ruleMethods:WithContext(ctx: any): any
 		ErrorHandler.RaiseUsageError("Rule.WithContext: ctx must be a Context")
 	end
 	ruleRecord.WithCtxHandle = ctx
-	return self
-end
-
-function ruleMethods:Attach(scope: any): any
-	local ruleRecord = ruleRecords[self]
-	if ruleRecord == nil or ruleRecord.Destroyed then
-		ErrorHandler.RaiseUsageError("Rule.Attach: rule is destroyed")
-	end
-	local mt = getmetatable(scope :: any)
-	if mt ~= "FSM" and mt ~= "FSMMode" then
-		ErrorHandler.RaiseUsageError("Rule.Attach: scope must be an FSM or FSM Mode")
-	end
-	ruleRecord.AttachScope = scope
-	if not attachedRulesByScope[scope] then
-		attachedRulesByScope[scope] = {}
-	end
-	table.insert(attachedRulesByScope[scope], self)
 	return self
 end
 
