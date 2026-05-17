@@ -5,7 +5,7 @@ local Types = require(script.Parent._Types)
 
 local Policy = {}
 
-local KNOWN_FSM_POLICY_KEYS: { [string]: boolean } = {
+local knownPolicyKeys: { [string]: boolean } = table.freeze({
 	SingleSwitchPerFrame = true,
 	CancelTasksOnExit = true,
 	ExitOrdering = true,
@@ -13,7 +13,7 @@ local KNOWN_FSM_POLICY_KEYS: { [string]: boolean } = {
 	ErrorPolicy = true,
 	Trace = true,
 	Tag = true,
-}
+})
 
 local leafFirstExitOrdering: "LeafFirst" = "LeafFirst"
 local parentFirstExitOrdering: "ParentFirst" = "ParentFirst"
@@ -24,12 +24,12 @@ local dropDeferral: "Drop" = "Drop"
 Policy.ExitOrdering = table.freeze({
 	LeafFirst = leafFirstExitOrdering,
 	ParentFirst = parentFirstExitOrdering,
-}) :: { LeafFirst: "LeafFirst", ParentFirst: "ParentFirst" }
+}) :: Types.ExitOrderingSet
 
 Policy.Deferral = table.freeze({
 	Queue = queueDeferral,
 	Drop = dropDeferral,
-}) :: { Queue: "Queue", Drop: "Drop" }
+}) :: Types.DeferralSet
 
 function Policy.MakeDefaultPolicy(): Types.Policy
 	return {
@@ -48,9 +48,9 @@ function Policy.ValidatePolicy(policy: Types.PartialPolicy): (boolean, string?)
 		return false, "policy must be a table"
 	end
 
-	for key in policy do
-		if not KNOWN_FSM_POLICY_KEYS[key :: any] then
-			return false, "unknown policy key: " .. tostring(key)
+	for policyKey in policy do
+		if not knownPolicyKeys[policyKey :: any] then
+			return false, "unknown policy key: " .. tostring(policyKey)
 		end
 	end
 
