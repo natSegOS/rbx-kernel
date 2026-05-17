@@ -227,18 +227,6 @@ Writable stores additionally support:
 
 ---
 
-## `Store.Listener<T>`
-
-```luau
-type Listener<T> = (newValue: T, oldValue: T?) -> ()
-```
-
-A callback invoked whenever the store changes.
-
-`oldValue` is `nil` during immediate subscription delivery.
-
----
-
 ## `Store.ValueOptions<T>`
 
 ```luau
@@ -561,7 +549,9 @@ Creates a readonly mirror of another store.
 Store.IsStore(value: unknown): boolean
 ```
 
-Returns whether a value is a live store handle.
+Returns whether `value` is a store handle created by this module. This is an identity predicate — it returns `true` even for destroyed stores if you still hold a reference to the handle.
+
+> **Gotcha:** `Store.IsStore` does not check whether the store is still operational. A destroyed store returns `true`. Use `store:IsDestroyed()` on the handle to check liveness after confirming identity.
 
 ---
 
@@ -658,7 +648,7 @@ end)
 
 ```luau
 store:Subscribe(
-    listener: Store.Listener<T>,
+    listener: (newValue: T, oldValue: T?) -> (),
     opts: Store.SubscribeOptions?
 ): Connection.Connection
 ```
@@ -669,7 +659,7 @@ Subscribes to store changes.
 
 | Parameter | Type | Required | Description |
 |---|---:|---:|---|
-| `listener` | `Store.Listener<T>` | Yes | Subscriber callback. |
+| `listener` | `(newValue: T, oldValue: T?) -> ()` | Yes | Subscriber callback. `oldValue` is `nil` on initial delivery. |
 | `opts` | `Store.SubscribeOptions?` | No | Subscription behavior. |
 
 ## Behavior
@@ -741,13 +731,15 @@ end)
 # `store:Map`
 
 ```luau
-store:Map<U>(
+store:Map(
     picker: (T) -> U,
     equals: ((U, U) -> boolean)?
 ): Store.ReadableStore<U>
 ```
 
 Shorthand for `Store.Select(self, picker, equals)`.
+
+> **Gotcha — type inference:** Due to Luau's recursive generic type limitations, `store:Map` returns `Store.BaseReadableStore<U>` at the type level, not `Store.WritableStore<U>` or `Store.ReadableStore<U>`. The result is fully usable at runtime (`Get`, `Subscribe`, `Changed`, etc.), but you cannot chain another `Map` with type inference on the result. Assign to a typed variable or use `Store.Select` directly if you need to chain derivations.
 
 ---
 

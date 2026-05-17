@@ -573,7 +573,7 @@ print(connection.Connected) -- false, unless ErrorHandler.Throw interrupted exec
 ### Possible Errors
 
 ```text
-Connection.Disconnect: invalid connection handle
+Connection.Disconnect: invalid connection
 ```
 
 Raised when `Disconnect` is called with a receiver that is not a valid connection handle.
@@ -582,7 +582,7 @@ Raised when `Disconnect` is called with a receiver that is not a valid connectio
 local disconnect = Connection.New(nil).Disconnect
 
 disconnect({} :: any)
--- Error: Connection.Disconnect: invalid connection handle
+-- Error: Connection.Disconnect: invalid connection
 ```
 
 This is a direct usage error because the method was invoked with an invalid receiver.
@@ -1113,7 +1113,7 @@ Errors such as these indicate incorrect API usage:
 ```text
 Connection.New: disconnectCallback must be a function or nil
 Connection: 'Connected' is read-only
-Connection.Disconnect: invalid connection handle
+Connection.Disconnect: invalid connection
 ```
 
 Fix the caller rather than suppressing the error.

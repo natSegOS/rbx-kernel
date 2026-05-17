@@ -104,33 +104,11 @@ Prefer keys over strings whenever possible.
 
 ---
 
-## `Context.BaseContext<T>`
-
-Internal recursive base type used to satisfy Luau's recursive generic limitations.
-
-This type exists because Luau recursive generic self-references require exact generic parameter preservation.
-
-The implementation intentionally avoids invalid recursive widening patterns such as:
-
-```luau
-Context<T> -> Context<U>
-```
-
-inside recursive definitions.
-
----
-
 ## `Context.Context<T>`
 
-The public context handle type.
+The public context handle type. Represents root contexts, layers, and readonly views. All context handles are opaque.
 
-Represents:
-
-- root contexts;
-- layers;
-- readonly views.
-
-All context handles are opaque.
+Note: `Layer`, `View`, and `Readonly` return `Context.BaseContext<T>` at the type level — a Luau workaround for recursive generic type limitations. See the gotcha on each method for how to annotate around this.
 
 ---
 
@@ -249,7 +227,7 @@ Context.IsContext(
 ): boolean
 ```
 
-Returns whether `value` is a live context handle.
+Returns whether `value` is a context handle created by this module. This is an identity predicate — it returns `true` even for destroyed contexts if you still hold a reference to the handle.
 
 ## Parameters
 
@@ -261,13 +239,15 @@ Returns whether `value` is a live context handle.
 
 | Type | Description |
 |---|---|
-| `boolean` | Whether the value is a live context handle. |
+| `boolean` | Whether the value is a context handle created by this module. |
 
 ## Example
 
 ```luau
-print(Context.IsContext(ctx))
+print(Context.IsContext(ctx)) -- true even after ctx:Destroy()
 ```
+
+> **Gotcha:** `Context.IsContext` does not check whether the context is still operational. A destroyed context returns `true`. Use `ctx:IsDestroyed()` on the handle to check liveness after confirming identity.
 
 ---
 
@@ -596,6 +576,8 @@ local roundContext = gameContext:Layer({
 })
 ```
 
+> **Gotcha — type inference:** `Layer` returns `Context.BaseContext<Values>` at the type level due to Luau's recursive generic limitations. The returned handle works fully at runtime (`Require`, `Maybe`, `Has`, `Set`, `Provide`, `Destroy`, etc.), but `ProvideLazy`, `Layer`, `View`, and `Readonly` are not type-accessible on the result without an explicit type annotation. Annotate the variable if you need to chain those operations: `local child: Context.Context<any> = ctx:Layer(...)`.
+
 ## Shadowing Behavior
 
 Layers shadow ancestor values without mutating them.
@@ -654,6 +636,8 @@ local readOnlyView = ctx:View({
 })
 ```
 
+> **Gotcha — type inference:** Like `Layer`, `View` returns `Context.BaseContext<Values>` at the type level. Annotate the variable if you need to call `Layer`, `View`, or `Readonly` on the result.
+
 ## Why Views Exist
 
 Views allow systems to expose capabilities selectively.
@@ -698,6 +682,8 @@ Context.Readonly: context is destroyed
 ```luau
 local readonlyContext = ctx:Readonly()
 ```
+
+> **Gotcha — type inference:** Like `Layer` and `View`, `Readonly` returns `Context.BaseContext<Values>` at the type level. Annotate the variable if you need to call `Layer`, `View`, or `Readonly` on the result.
 
 ---
 

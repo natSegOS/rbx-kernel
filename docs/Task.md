@@ -656,34 +656,3 @@ Task.Delay(15, function()
 end)
 ```
 
----
-
-## Planned APIs
-
-The following `TaskGroup` APIs are planned but not yet implemented:
-
-#### `group:Start(fn, opts?)`
-
-Equivalent to `Task.Start(fn, opts)` followed by `group:Add(task)`. Returns the new task.
-
-**Status:** Planned — use `Task.Start` followed by `group:Add` in the meantime.
-
----
-
-#### `group:JoinAll()`
-
-Returns a task that fulfills when all currently-pending tasks in the group have settled.
-
-**Returns:** `Task<nil>`
-
-**Status:** Planned.
-
----
-
-#### `group:Race()`
-
-Returns a task that settles with the first pending task to settle.
-
-**Returns:** `Task<any>`
-
-**Status:** Planned.

@@ -304,11 +304,13 @@ Sets the context used when the rule is enabled without an explicit context.
 rule:Enable(context: Context.Context<ContextValue>?): Rule.Rule<ContextValue, Payload>
 ```
 
-Enables the rule.
+Enables the rule. Enable calls are reference-counted. Calling `Enable` multiple times increments an internal count; the rule only fully activates on the first enable and only fully deactivates when the count returns to zero via matching `Disable` calls.
 
 The rule must have a signal and effect configured first.
 
 If `context` is provided, it overrides the configured context while enabled.
+
+> **Gotcha — reference counting:** `Enable` and `Disable` are paired by count. Two `Enable` calls require two `Disable` calls to fully disable the rule. This is used by FSM modes which may share rules across nested modes. If you call `Enable` twice and `Disable` once, the rule remains active.
 
 ---
 
@@ -318,9 +320,7 @@ If `context` is provided, it overrides the configured context while enabled.
 rule:Disable(): ()
 ```
 
-Disables the rule.
-
-Disabling disconnects the source signal listener, disconnects guard watchers, cancels in-flight tasks with `Task.Reason.ModeExit`, runs the active disposer, cancels debounce/throttle timers, and clears concat queue state.
+Disables the rule. Decrements the enable reference count. When the count reaches zero, fully disables the rule: disconnects the source signal listener, disconnects guard watchers, cancels in-flight tasks with `Task.Reason.ModeExit`, runs the active disposer, cancels debounce/throttle timers, and clears concat queue state.
 
 ---
 
@@ -344,7 +344,7 @@ Destruction is idempotent.
 rule:IsEnabled(): boolean
 ```
 
-Returns whether the rule has at least one active enable reference.
+Returns `true` when the enable reference count is greater than zero. A rule is enabled as long as at least one `Enable` call has not been matched by a `Disable` call.
 
 ---
 
@@ -433,7 +433,7 @@ When `CancelTasksWhenGuardFalse` is true and the guard is a `Store`, in-flight t
 ## Example
 
 ```luau
-local rule = Rule.New<{ Player: Player }, number>("DamageRule")
+local rule: Rule.Rule<{ Player: Player }, number> = Rule.New("DamageRule")
     :On(damageSignal)
     :When(canTakeDamageStore)
     :Policy({

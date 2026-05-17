@@ -616,38 +616,84 @@ The failure routes through `ErrorHandler`, not through the original scheduling s
 
 ---
 
-# Testing With MockScheduler
+# Testing With a Deterministic Driver
 
-The recommended testing environment installs a deterministic scheduler driver.
+Install a custom driver to control scheduling in tests. The driver collects queued callbacks and advances time manually.
 
 ## Example: Deferred Execution Testing
 
 ```luau
+local queuedCallbacks: { () -> () } = {}
+
+Scheduler.SetDriver({
+    Defer = function(callback)
+        table.insert(queuedCallbacks, callback)
+    end,
+})
+
 local fired = false
 
 Scheduler.Defer(function()
     fired = true
 end)
 
-ctx.Mock:Flush()
+-- Flush manually
+for _, cb in queuedCallbacks do
+    cb()
+end
+table.clear(queuedCallbacks)
 
 assert(fired == true)
+
+Scheduler.ResetDriver()
 ```
 
 ## Example: Delay Testing
 
 ```luau
+local currentTime = 0
+local scheduledCallbacks: { { At: number, Fn: () -> () } } = {}
+
+Scheduler.SetDriver({
+    Now = function() return currentTime end,
+    Delay = function(seconds, callback)
+        table.insert(scheduledCallbacks, { At = currentTime + seconds, Fn = callback })
+    end,
+    Defer = function(callback)
+        table.insert(scheduledCallbacks, { At = currentTime, Fn = callback })
+    end,
+    Cancel = function() end,
+})
+
 local fired = false
 
 Scheduler.Delay(3, function()
     fired = true
 end)
 
-ctx.Mock:Advance(2)
+-- Advance time by 2 seconds
+currentTime = 2
+for i = #scheduledCallbacks, 1, -1 do
+    if scheduledCallbacks[i].At <= currentTime then
+        scheduledCallbacks[i].Fn()
+        table.remove(scheduledCallbacks, i)
+    end
+end
+
 assert(fired == false)
 
-ctx.Mock:Advance(1)
+-- Advance to 3 seconds
+currentTime = 3
+for i = #scheduledCallbacks, 1, -1 do
+    if scheduledCallbacks[i].At <= currentTime then
+        scheduledCallbacks[i].Fn()
+        table.remove(scheduledCallbacks, i)
+    end
+end
+
 assert(fired == true)
+
+Scheduler.ResetDriver()
 ```
 
 ---
