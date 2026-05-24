@@ -76,7 +76,7 @@ end
 -- ── Lazy-append helpers ───────────────────────────────────────────────────────
 
 function Records.AppendToSubscribers(storeRecord: StoreRecord, entry: SubscriberRecord): ()
-	local subscribers = storeRecord.Subscribers
+	local subscribers = storeRecord.Subscribers :: {SubscriberRecord}
 
 	if subscribers == nil then
 		subscribers = {}
@@ -87,7 +87,7 @@ function Records.AppendToSubscribers(storeRecord: StoreRecord, entry: Subscriber
 end
 
 function Records.AppendToWaiters(storeRecord: StoreRecord, entry: WaiterRecord): ()
-	local waiters = storeRecord.Waiters
+	local waiters = storeRecord.Waiters :: {WaiterRecord}
 
 	if waiters == nil then
 		waiters = {}
@@ -97,8 +97,8 @@ function Records.AppendToWaiters(storeRecord: StoreRecord, entry: WaiterRecord):
 	table.insert(waiters, entry)
 end
 
-function Records.AppendToDerivedConsumers(storeRecord: StoreRecord, consumerHandle: any): ()
-	local consumers = storeRecord.DerivedConsumers
+function Records.AppendToDerivedConsumers(storeRecord: StoreRecord, consumerHandle: unknown): ()
+	local consumers = storeRecord.DerivedConsumers :: {unknown}
 
 	if consumers == nil then
 		consumers = {}
@@ -109,7 +109,7 @@ function Records.AppendToDerivedConsumers(storeRecord: StoreRecord, consumerHand
 end
 
 
-function Records.DetachDerivedConsumerFromDependency(dependencyStoreHandle: any, consumerStoreHandle: any): ()
+function Records.DetachDerivedConsumerFromDependency(dependencyStoreHandle: unknown, consumerStoreHandle: unknown): ()
 	local dependencyRecord = Records.GetStoreRecord(dependencyStoreHandle)
 
 	if dependencyRecord == nil then
@@ -131,3 +131,4 @@ function Records.DetachDerivedConsumerFromDependency(dependencyStoreHandle: any,
 end
 
 return Records
+

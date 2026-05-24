@@ -68,7 +68,7 @@ function Validation.EnsureValueIsLiveStore(value: unknown, usageErrorMessage: st
 		ErrorHandler.RaiseUsageError(usageErrorMessage)
 	end
 
-	return storeRecord
+	return storeRecord :: StoreRecord
 end
 
 function Validation.EnsureDependencyArrayIsValid(
@@ -154,3 +154,4 @@ function Validation.EnsurePositiveInteger(value: unknown, usageErrorMessage: str
 end
 
 return Validation
+
