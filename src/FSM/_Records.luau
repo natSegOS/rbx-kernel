@@ -109,3 +109,4 @@ function Records.ValueIsModeHandle(value: unknown): boolean
 end
 
 return table.freeze(Records)
+

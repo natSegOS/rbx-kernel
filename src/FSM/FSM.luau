@@ -430,6 +430,16 @@ end
 
 -- ── FSM instance methods ──────────────────────────────────────────────────────
 
+local ModeMethods = {}
+
+local modeMeta = table.freeze({
+	__metatable = "FSMMode",
+	__index = ModeMethods,
+	__newindex = function(_, k: string)
+		ErrorHandler.RaiseUsageError(`Mode: '{k}' is read-only`)
+	end,
+})
+
 function FSMMethods:Context(): any
 	local rec = Records.GetFSMRecord(self)
 	if rec == nil or rec.Destroyed then
@@ -848,16 +858,6 @@ end
 
 -- ── Mode instance methods ─────────────────────────────────────────────────────
 
-local ModeMethods = {}
-
-local modeMeta = table.freeze({
-	__metatable = "FSMMode",
-	__index = ModeMethods,
-	__newindex = function(_, k: string)
-		ErrorHandler.RaiseUsageError(`Mode: '{k}' is read-only`)
-	end,
-})
-
 function ModeMethods:Name(): string
 	local rec = Records.GetModeRecord(self)
 	if rec == nil then
@@ -1209,3 +1209,4 @@ function FSM.SetTracer(fn: ((Types.FSMTraceEvent) -> ())?): ()
 end
 
 return table.freeze(FSM) :: Types.FSMModuleType
+

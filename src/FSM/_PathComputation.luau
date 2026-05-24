@@ -68,3 +68,4 @@ function PathComputation.HasCycle(modeHandle: any, candidateParentHandle: any): 
 end
 
 return table.freeze(PathComputation)
+
