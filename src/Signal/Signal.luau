@@ -627,7 +627,7 @@ function Methods:Once(listener: (unknown) -> ()): unknown
 			listenerEntry.Connected = false
 			Records.compactDisconnectedListenersWhenSafe(signalRecord)
 
-			(listener :: (unknown) -> ())(payload)
+			listener(payload)
 		end,
 	}
 
@@ -1465,3 +1465,4 @@ end
 
 
 return table.freeze(Signal)
+

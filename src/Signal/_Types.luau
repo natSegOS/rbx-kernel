@@ -147,3 +147,4 @@ export type SignalModule = {
 }
 
 return table.freeze({})
+

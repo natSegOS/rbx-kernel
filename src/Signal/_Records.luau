@@ -76,7 +76,7 @@ end
 -- ── Lazy-append helpers ───────────────────────────────────────────────────────
 
 function Records.appendToListeners(signalRecord: SignalRecord, entry: ListenerEntry): ()
-	local listeners = signalRecord.Listeners
+	local listeners = signalRecord.Listeners :: {ListenerEntry}
 
 	if listeners == nil then
 		listeners = {}
@@ -87,7 +87,7 @@ function Records.appendToListeners(signalRecord: SignalRecord, entry: ListenerEn
 end
 
 function Records.appendToWaiters(signalRecord: SignalRecord, entry: WaiterEntry): ()
-	local waiters = signalRecord.Waiters
+	local waiters = signalRecord.Waiters :: {WaiterEntry}
 
 	if waiters == nil then
 		waiters = {}
@@ -98,18 +98,18 @@ function Records.appendToWaiters(signalRecord: SignalRecord, entry: WaiterEntry)
 end
 
 function Records.appendToReplayBuffer(signalRecord: SignalRecord, entry: ReplayEntry): ()
-	local buffer = signalRecord.ReplayBuffer
+	local replayBuffer = signalRecord.ReplayBuffer :: {ReplayEntry}
 
-	if buffer == nil then
-		buffer = {}
-		signalRecord.ReplayBuffer = buffer
+	if replayBuffer == nil then
+		replayBuffer = {}
+		signalRecord.ReplayBuffer = replayBuffer
 	end
 
-	table.insert(buffer, entry)
+	table.insert(replayBuffer, entry)
 end
 
 function Records.appendToCleanupCallbacks(signalRecord: SignalRecord, callback: () -> ()): ()
-	local callbacks = signalRecord.CleanupCallbacks
+	local callbacks = signalRecord.CleanupCallbacks :: {() -> ()}
 
 	if callbacks == nil then
 		callbacks = {}
@@ -120,7 +120,7 @@ function Records.appendToCleanupCallbacks(signalRecord: SignalRecord, callback: 
 end
 
 function Records.appendToTimerHandles(signalRecord: SignalRecord, handle: unknown): ()
-	local handles = signalRecord.TimerHandles
+	local handles = signalRecord.TimerHandles :: {unknown}
 
 	if handles == nil then
 		handles = {}
@@ -226,3 +226,4 @@ end
 
 
 return table.freeze(Records)
+
