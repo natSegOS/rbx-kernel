@@ -166,7 +166,7 @@ function Lookup.FindValueInStoredOrLazyEntries(
 			currentContextPrivateState,
 			key,
 			lazyProviderEntry
-		))
+			))
 	end
 
 	return Lookup.CreateMissingLookupResult()
@@ -254,3 +254,4 @@ end
 
 
 return table.freeze(Lookup)
+

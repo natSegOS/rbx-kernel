@@ -111,7 +111,7 @@ end
 
 function ErrorHandler.Report(errorInfo: ErrorInfo, policy: Policy?): ()
 	local validatedErrorInfo = getValidatedErrorInfo(errorInfo)
-	local policyForThisReport = if policy == nil then activePolicy else getValidatedPolicy(policy, "ErrorHandler.Report")
+	local policyForThisReport: Policy = if policy == nil then activePolicy else getValidatedPolicy(policy, "ErrorHandler.Report")
 
 	callActiveReporterWithoutAllowingRecursiveReporterFailures(validatedErrorInfo)
 	applyPolicyToErrorInfo(validatedErrorInfo, policyForThisReport)
@@ -469,3 +469,4 @@ function raiseReportedErrorUsingBestAvailableCallerLocation(errorInfo: ErrorInfo
 end
 
 return table.freeze(ErrorHandler)
+

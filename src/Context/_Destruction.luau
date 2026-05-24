@@ -84,11 +84,7 @@ end
 function Destruction.ScheduleDestroyCallbackBecauseContextIsAlreadyDestroyed(
 	destroyCallback: DestroyCallback
 ): Connection.Connection
-	-- Context is already destroyed; defer the callback so the caller observes consistent
-	-- async delivery regardless of whether they registered before or after destruction.
-	Scheduler.Defer(function()
-		ErrorHandler.Protect(destroyCallback, "Context", "OnDestroy")
-	end)
+	Scheduler.Defer(destroyCallback)
 
 	local alreadyDisconnectedConnection = Connection.New(nil)
 	alreadyDisconnectedConnection:Disconnect()

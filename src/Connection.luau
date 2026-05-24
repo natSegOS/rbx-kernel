@@ -182,3 +182,4 @@ ConnectionHandleMetatable = table.freeze({
 
 
 return table.freeze(Connection)
+

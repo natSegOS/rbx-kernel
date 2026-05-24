@@ -22,20 +22,8 @@ export type ContextModule = Types.ContextModule
 type ContextPrivateState = Types.ContextPrivateState
 
 
--- Module table — constructors + module-level functions
 local Context = {} :: ContextModule
-
--- Instance methods table — every method callable on a context handle
-local Methods = {}
-
--- Module-level metatable shared by all context handles
-local contextMeta = table.freeze({
-	__index = Methods,
-	__newindex = function(_: BaseContext<unknown>, key: string)
-		ErrorHandler.RaiseUsageError(`Context: '{key}' is read-only`)
-	end,
-	__metatable = "Context",
-})
+local ContextHandleMethods: { [string]: unknown } = {}
 
 
 local function createVisibleKeySetFromValidatedKeyList(validatedKeyList: { unknown }): { [any]: true }
@@ -47,12 +35,10 @@ local function createVisibleKeySetFromValidatedKeyList(validatedKeyList: { unkno
 end
 
 
--- ── Constructors ──────────────────────────────────────────────────────────────
-
 function Context.Root<Values>(values: Values): Context<Values>
 	local validatedValues = Validation.GetValidatedRootValues(values)
 
-	return Records.CreateRootContextHandle(validatedValues, contextMeta)
+	return Records.CreateRootContextHandle(validatedValues)
 end
 
 function Context.Key<Value>(name: string): ContextKey<Value>
@@ -65,9 +51,7 @@ function Context.IsContext(value: unknown): boolean
 end
 
 
--- ── Instance methods ──────────────────────────────────────────────────────────
-
-function Methods.Require<ResolvedValue>(
+function ContextHandleMethods.Require<ResolvedValue>(
 	contextHandle: BaseContext<unknown>,
 	key: ContextKey<ResolvedValue> | string
 ): ResolvedValue
@@ -77,7 +61,7 @@ function Methods.Require<ResolvedValue>(
 	return resolvedValue :: ResolvedValue
 end
 
-function Methods.Maybe<ResolvedValue>(
+function ContextHandleMethods.Maybe<ResolvedValue>(
 	contextHandle: BaseContext<unknown>,
 	key: ContextKey<ResolvedValue> | string
 ): ResolvedValue?
@@ -91,7 +75,7 @@ function Methods.Maybe<ResolvedValue>(
 	return Lookup.GetOptionalValueFromContextTree(contextHandle, validatedKey) :: ResolvedValue?
 end
 
-function Methods.Has(
+function ContextHandleMethods.Has(
 	contextHandle: BaseContext<unknown>,
 	key: ContextKey<unknown> | string
 ): boolean
@@ -108,7 +92,7 @@ function Methods.Has(
 end
 
 
-function Methods.Set<StoredValue>(
+function ContextHandleMethods.Set<StoredValue>(
 	contextHandle: BaseContext<unknown>,
 	key: ContextKey<StoredValue> | string,
 	value: StoredValue
@@ -127,7 +111,7 @@ function Methods.Set<StoredValue>(
 	Records.StoreValueInContextPrivateState(contextPrivateState, validatedKey, value)
 end
 
-function Methods.Provide(contextHandle: BaseContext<unknown>, values: ContextValues): ()
+function ContextHandleMethods.Provide(contextHandle: BaseContext<unknown>, values: ContextValues): ()
 	local contextPrivateState = Records.GetLiveContextPrivateStateOrRaiseUsageError(
 		contextHandle,
 		"Context.Provide: context is destroyed"
@@ -142,7 +126,7 @@ function Methods.Provide(contextHandle: BaseContext<unknown>, values: ContextVal
 	Records.StoreValidatedValuesIntoContextPrivateState(contextPrivateState, validatedValues)
 end
 
-function Methods.ProvideLazy<ResolvedValue>(
+function ContextHandleMethods.ProvideLazy<ResolvedValue>(
 	contextHandle: Context<unknown>,
 	key: ContextKey<ResolvedValue> | string,
 	provider: LazyValueProvider<ResolvedValue>
@@ -166,7 +150,7 @@ function Methods.ProvideLazy<ResolvedValue>(
 end
 
 
-function Methods.Layer<LayerValues>(
+function ContextHandleMethods.Layer<LayerValues>(
 	contextHandle: Context<unknown>,
 	values: LayerValues,
 	cleanupCallback: DestroyCallback?
@@ -179,10 +163,10 @@ function Methods.Layer<LayerValues>(
 		"Context.Layer: cleanupCallback must be a function or nil"
 	)
 
-	return Records.CreateLayerContextHandle(contextHandle, validatedValues, validatedCleanupCallback, contextMeta)
+	return Records.CreateLayerContextHandle(contextHandle, validatedValues, validatedCleanupCallback)
 end
 
-function Methods.View(
+function ContextHandleMethods.View(
 	contextHandle: Context<unknown>,
 	keys: { ContextKey<unknown> | string }
 ): BaseContext<unknown>
@@ -191,30 +175,30 @@ function Methods.View(
 	local validatedKeyList = Validation.GetValidatedVisibleKeyList(keys)
 	local visibleKeySet = createVisibleKeySetFromValidatedKeyList(validatedKeyList)
 
-	return Records.CreateViewContextHandle(contextHandle, visibleKeySet, contextMeta)
+	return Records.CreateViewContextHandle(contextHandle, visibleKeySet)
 end
 
-function Methods.Readonly(contextHandle: BaseContext<unknown>): BaseContext<unknown>
+function ContextHandleMethods.Readonly(contextHandle: BaseContext<unknown>): BaseContext<unknown>
 	local contextPrivateState = Records.GetLiveContextPrivateStateOrRaiseUsageError(
 		contextHandle,
 		"Context.Readonly: context is destroyed"
 	)
 
-	return Records.CreateViewContextHandle(contextHandle, contextPrivateState.VisibleKeySet, contextMeta)
+	return Records.CreateViewContextHandle(contextHandle, contextPrivateState.VisibleKeySet)
 end
 
 
-function Methods.Destroy(contextHandle: BaseContext<unknown>): ()
+function ContextHandleMethods.Destroy(contextHandle: BaseContext<unknown>): ()
 	Destruction.DestroyContextHandleIfStillAlive(contextHandle)
 end
 
-function Methods.IsDestroyed(contextHandle: BaseContext<unknown>): boolean
+function ContextHandleMethods.IsDestroyed(contextHandle: BaseContext<unknown>): boolean
 	local contextPrivateState = Records.GetContextPrivateStateIfValueIsContextHandle(contextHandle)
 
 	return contextPrivateState == nil or contextPrivateState.IsDestroyed
 end
 
-function Methods.OnDestroy(
+function ContextHandleMethods.OnDestroy(
 	contextHandle: BaseContext<unknown>,
 	callback: DestroyCallback
 ): Connection.Connection
@@ -233,4 +217,7 @@ function Methods.OnDestroy(
 end
 
 
+Records.SetContextHandleMethods(ContextHandleMethods)
+
 return table.freeze(Context)
+

@@ -16,13 +16,25 @@ type LazyProviderEntry = Types.LazyProviderEntry
 type LazyValueProvider<Value> = Types.LazyValueProvider<Value>
 type DestroyCallback = Types.DestroyCallback
 
+
+type ContextHandleMetatable = {
+	__index: (contextHandle: BaseContext<unknown>, key: string) -> unknown,
+	__newindex: (contextHandle: BaseContext<unknown>, key: string, value: unknown) -> never,
+	__metatable: string,
+}
+
 type ContextKeyMetatable = {
 	__newindex: (contextKey: ContextKey<unknown>, key: string, value: unknown) -> never,
 	__metatable: string,
 }
 
+local ContextHandleMetatable: ContextHandleMetatable
+local ContextKeyMetatable: ContextKeyMetatable
+
 
 local Records = {}
+
+local contextHandleMethods: { [string]: unknown } = {}
 
 local contextPrivateStateByHandle: { [BaseContext<unknown>]: ContextPrivateState } = setmetatable({}, {
 	__mode = "k",
@@ -32,22 +44,14 @@ local contextKeyPrivateStateByHandle: { [ContextKey<unknown>]: ContextKeyPrivate
 	__mode = "k",
 }) :: any
 
-local contextKeyMeta: ContextKeyMetatable = table.freeze({
-	__newindex = function(_: ContextKey<unknown>, key: string)
-		ErrorHandler.RaiseUsageError(`ContextKey: '{tostring(key)}' is read-only`)
-	end,
-	__metatable = "ContextKey",
-})
 
-
--- ── Handle creation ───────────────────────────────────────────────────────────
-
-function Records.CreateContextHandle(meta: { [string]: any }): BaseContext<unknown>
-	return setmetatable({}, meta) :: any
+function Records.SetContextHandleMethods(methods: { [string]: unknown }): ()
+	contextHandleMethods = methods
 end
 
-function Records.CreateRootContextHandle<Values>(validatedValues: ContextValues, contextMeta: { [string]: any }): Context<Values>
-	local contextHandle = Records.CreateContextHandle(contextMeta) :: Context<Values>
+
+function Records.CreateRootContextHandle<Values>(validatedValues: ContextValues): Context<Values>
+	local contextHandle = Records.CreateContextHandle() :: Context<Values>
 
 	contextPrivateStateByHandle[contextHandle] = Records.CreateRootContextPrivateState(validatedValues)
 
@@ -57,10 +61,9 @@ end
 function Records.CreateLayerContextHandle<LayerValues>(
 	parentContextHandle: BaseContext<unknown>,
 	validatedValues: ContextValues,
-	cleanupCallback: DestroyCallback?,
-	contextMeta: { [string]: any }
+	cleanupCallback: DestroyCallback?
 ): BaseContext<LayerValues>
-	local childContextHandle = Records.CreateContextHandle(contextMeta) :: BaseContext<LayerValues>
+	local childContextHandle = Records.CreateContextHandle() :: BaseContext<LayerValues>
 
 	contextPrivateStateByHandle[childContextHandle] = Records.CreateLayerContextPrivateState(
 		parentContextHandle,
@@ -75,10 +78,9 @@ end
 
 function Records.CreateViewContextHandle(
 	sourceContextHandle: BaseContext<unknown>,
-	visibleKeySet: { [any]: true }?,
-	contextMeta: { [string]: any }
+	visibleKeySet: { [any]: true }?
 ): BaseContext<unknown>
-	local viewContextHandle = Records.CreateContextHandle(contextMeta)
+	local viewContextHandle = Records.CreateContextHandle()
 
 	contextPrivateStateByHandle[viewContextHandle] = Records.CreateViewContextPrivateState(
 		sourceContextHandle,
@@ -90,8 +92,12 @@ function Records.CreateViewContextHandle(
 	return viewContextHandle
 end
 
+function Records.CreateContextHandle(): BaseContext<unknown>
+	return setmetatable({}, ContextHandleMetatable) :: any
+end
+
 function Records.CreateContextKeyHandle<Value>(name: string): ContextKey<Value>
-	local contextKeyHandle: ContextKey<Value> = setmetatable({}, contextKeyMeta) :: any
+	local contextKeyHandle: ContextKey<Value> = setmetatable({}, ContextKeyMetatable) :: any
 
 	contextKeyPrivateStateByHandle[contextKeyHandle :: any] = {
 		Name = name,
@@ -100,8 +106,6 @@ function Records.CreateContextKeyHandle<Value>(name: string): ContextKey<Value>
 	return contextKeyHandle
 end
 
-
--- ── Private state creation ────────────────────────────────────────────────────
 
 function Records.CreateRootContextPrivateState(validatedValues: ContextValues): ContextPrivateState
 	local contextPrivateState = Records.CreateEmptyContextPrivateState("Root")
@@ -171,8 +175,6 @@ function Records.CreateLazyProviderEntry(provider: LazyValueProvider<unknown>): 
 end
 
 
--- ── Value storage ─────────────────────────────────────────────────────────────
-
 function Records.StoreValidatedValuesIntoContextPrivateState(
 	contextPrivateState: ContextPrivateState,
 	validatedValues: ContextValues
@@ -200,8 +202,6 @@ function Records.StoreLazyProviderInContextPrivateState(
 	contextPrivateState.StoredValueByKey[key] = nil
 end
 
-
--- ── Lookup and validation ─────────────────────────────────────────────────────
 
 function Records.ValueIsContextHandle(value: unknown): boolean
 	return Records.GetContextPrivateStateIfValueIsContextHandle(value) ~= nil
@@ -274,8 +274,6 @@ function Records.ContextPrivateStateCanSeeKey(contextPrivateState: ContextPrivat
 end
 
 
--- ── Structural helpers ────────────────────────────────────────────────────────
-
 function Records.AppendChildContextToParent(
 	parentContextHandle: BaseContext<unknown>,
 	childContextHandle: BaseContext<unknown>
@@ -302,4 +300,34 @@ function Records.GetReadableKeyName(key: unknown): string
 end
 
 
+function Records.GetContextHandlePublicProperty(_contextHandle: BaseContext<unknown>, key: string): unknown
+	return contextHandleMethods[key]
+end
+
+function Records.RejectContextHandlePublicMutation(
+	_contextHandle: BaseContext<unknown>,
+	key: string,
+	_value: unknown
+): never
+	ErrorHandler.RaiseUsageError(`Context: '{tostring(key)}' is read-only`)
+end
+
+function Records.RejectContextKeyPublicMutation(_contextKey: ContextKey<unknown>, key: string, _value: unknown): never
+	ErrorHandler.RaiseUsageError(`ContextKey: '{tostring(key)}' is read-only`)
+end
+
+
+ContextHandleMetatable = table.freeze({
+	__index = Records.GetContextHandlePublicProperty,
+	__newindex = Records.RejectContextHandlePublicMutation,
+	__metatable = "Context",
+})
+
+ContextKeyMetatable = table.freeze({
+	__newindex = Records.RejectContextKeyPublicMutation,
+	__metatable = "ContextKey",
+})
+
+
 return table.freeze(Records)
+
