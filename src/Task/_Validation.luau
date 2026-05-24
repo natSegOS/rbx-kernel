@@ -71,3 +71,4 @@ function Validation.ensureArrayIsNonEmptyDense(array: unknown, message: string):
 end
 
 return table.freeze(Validation)
+

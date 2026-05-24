@@ -273,8 +273,8 @@ function Records.SettlePendingTask(taskRecord: TaskRecord, status: Status, value
 
 	Records.EmitTrace(
 		if status == Records.Status.Errored then "Error"
-		elseif status == Records.Status.Cancelled then "Cancel"
-		else "Done",
+			elseif status == Records.Status.Cancelled then "Cancel"
+			else "Done",
 		taskRecord
 	)
 	Records.ScheduleFinallyCallbacks(taskRecord)
@@ -349,3 +349,4 @@ end
 
 
 return table.freeze(Records)
+

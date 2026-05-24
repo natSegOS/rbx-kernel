@@ -1,8 +1,8 @@
 --!strict
 
-local Connection = require(script.Parent.Parent.Connection)
-local ErrorHandler = require(script.Parent.Parent.ErrorHandler)
-local Scheduler = require(script.Parent.Parent.Scheduler)
+local Connection = require(script.Parent.Connection)
+local ErrorHandler = require(script.Parent.ErrorHandler)
+local Scheduler = require(script.Parent.Scheduler)
 local Records = require(script._Records)
 local Types = require(script._Types)
 local Validation = require(script._Validation)
@@ -600,7 +600,7 @@ function Task.AllSettled(tasks: { Types.Task<unknown> }): Types.Task<{ Types.Set
 				Status = status,
 				Value = if status == Records.Status.Fulfilled then value else nil,
 				Error = if status == Records.Status.Errored then value else nil,
-				Reason = if status == Records.Status.Cancelled then value else nil,
+				Reason = if status == Records.Status.Cancelled then value :: string? else nil,
 			}
 
 			remaining -= 1
@@ -787,3 +787,4 @@ end
 
 
 return table.freeze(Task)
+
