@@ -41,14 +41,14 @@ export type StoreRecord = {
 	Value: any,
 	Dirty: boolean,
 	DirtyOldValue: any,
-	Subscribers: { SubscriberRecord },
-	Waiters: { WaiterRecord },
+	Subscribers: { SubscriberRecord }?,
+	Waiters: { WaiterRecord }?,
 	ChangedSignal: Signal.Signal<{ New: any, Old: any }>?,
 	Name: string?,
 	Equals: ((any, any) -> boolean)?,
 	Compute: (() -> any)?,
-	Dependencies: { any },
-	DerivedConsumers: { any },
+	Dependencies: { any }?,
+	DerivedConsumers: { any }?,
 }
 
 export type BaseReadableStore<Value> = {

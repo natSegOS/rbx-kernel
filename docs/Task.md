@@ -1,658 +1,422 @@
 # Task
 
-Structured async tasks with cooperative cancellation. A `Task` represents an async operation that can be awaited, cancelled, and composed with other tasks. `Token` is the cancellation signal passed into task functions. `TaskGroup` collects tasks for bulk cancel and join.
+## Purpose
 
----
+Task is a single-value async primitive. It represents work that will eventually succeed, fail, or be cancelled. Tasks support chaining, cancellation, retry, timeout, grouping, and tracing. Rule and FSM use Task to manage lifecycle-bound async work.
 
-## Enum Tables
-
-### `Task.Status`
+## Import
 
 ```luau
-Task.Status.Pending    -- running
-Task.Status.Fulfilled  -- completed successfully
-Task.Status.Cancelled  -- cancelled via token
-Task.Status.Errored    -- threw an error
+local Task = require(path.to.Task)
+```
+
+## Types
+
+### `Task<Value>`
+```luau
+export type Task<Value> = {
+    Token: (self: Task<Value>) -> Token,
+    Cancel: (self: Task<Value>, reason: string?) -> (),
+    Status: (self: Task<Value>) -> Status,
+    IsPending: ..., IsFulfilled: ..., IsCancelled: ..., IsErrored: ..., IsDone: ...,
+    Finally: (self: Task<Value>, callback: (status: Status, value: unknown?) -> ()) -> Task<Value>,
+    Await: (self: Task<Value>, token: Token?) -> (boolean, Value | unknown),
+    Unwrap: (self: Task<Value>, token: Token?) -> Value,
+    Result: (self: Task<Value>) -> (boolean, Value?),
+    Error: (self: Task<Value>) -> (boolean, unknown?),
+    Name: (self: Task<Value>) -> string?,
+}
+```
+An opaque task handle. All methods are available on both pending and settled tasks.
+
+### `Token`
+```luau
+export type Token = {
+    Cancelled: (self: Token) -> boolean,
+    Reason: (self: Token) -> string?,
+    OnCancel: (self: Token, callback: (reason: string?) -> ()) -> Connection.Connection,
+}
+```
+A cancellation token passed to the task body and available via `task:Token()`. Tokens are cancelled when the associated task is cancelled.
+
+### `TaskGroup`
+```luau
+export type TaskGroup = {
+    Add: <Value>(self: TaskGroup, task: Task<Value>) -> TaskGroup,
+    CancelAll: (self: TaskGroup, reason: string?) -> (),
+    Destroy: (self: TaskGroup, reason: string?) -> (),
+    Size: (self: TaskGroup) -> number,
+    Name: (self: TaskGroup) -> string?,
+}
+```
+A collection of pending tasks that can be cancelled together.
+
+### `Status`
+```luau
+export type Status = "Pending" | "Fulfilled" | "Cancelled" | "Errored"
+```
+
+### `Backoff`
+```luau
+export type Backoff = "Fixed" | "Expo"
+```
+
+### `RetryOptions`
+```luau
+export type RetryOptions = {
+    Count: number,
+    Backoff: Backoff,
+    Base: number,
+    Jitter: number?,
+}
+```
+
+### `SettledResult`
+```luau
+export type SettledResult = {
+    Status: Status,
+    Value: unknown?,
+    Error: unknown?,
+    Reason: string?,
+}
+```
+
+### `TaskOptions`
+```luau
+export type TaskOptions = {
+    Name: string?,
+}
+```
+
+### `GroupOptions`
+```luau
+export type GroupOptions = {
+    Name: string?,
+}
+```
+
+### `TraceEvent`
+```luau
+export type TraceEvent = {
+    Event: "Start" | "Done" | "Cancel" | "Error",
+    Name: string?,
+    Status: Status?,
+}
+```
+
+## Public API — Enum Tables
+
+### `Task.Status`
+```luau
+Task.Status = { Pending = "Pending", Fulfilled = "Fulfilled", Cancelled = "Cancelled", Errored = "Errored" }
 ```
 
 ### `Task.Reason`
-
-Standard cancellation reason strings:
-
 ```luau
-Task.Reason.ModeExit   -- FSM mode exited
-Task.Reason.GuardFalse -- guard store turned false
-Task.Reason.Superseded -- replaced by Switch concurrency
-Task.Reason.Timeout    -- Task.Timeout fired
-Task.Reason.User       -- Task:Cancel() with no reason
-Task.Reason.Shutdown   -- TaskGroup destroyed
-Task.Reason.Capacity   -- capacity limit hit
+Task.Reason = {
+    ModeExit = "ModeExit",
+    GuardFalse = "GuardFalse",
+    Superseded = "Superseded",
+    Timeout = "Timeout",
+    User = "User",
+    Shutdown = "Shutdown",
+    Capacity = "Capacity",
+}
 ```
+Canonical reason strings for cancellation. `Cancel` accepts any string — these are provided for consistency across Rule, FSM, and Task.
 
 ### `Task.Backoff`
-
 ```luau
-Task.Backoff.Fixed  -- constant retry delay
-Task.Backoff.Expo   -- exponential backoff
+Task.Backoff = { Fixed = "Fixed", Expo = "Expo" }
 ```
 
----
+## Public API — Constructors
 
-## API Reference
+### `Task.Start<Value>(taskBody: (Token) -> Value, options: TaskOptions?): Task<Value>`
 
-### Constructors
+Creates a pending task and runs `taskBody(token)` asynchronously via `Scheduler.Defer`. If the body returns normally, the task fulfills with that value. If the body raises, the task errors with the raised value. If the task is cancelled before the body runs or before the body returns, the result is discarded.
 
-#### `Task.Start(fn, opts?)`
+`pcall` is used to settle the task from the body — the only place in the kernel where pcall is used for task body execution.
 
-Spawns an async task. `fn` receives a `Token` and runs inside a new coroutine via `Scheduler.Defer`. The task settles as `Fulfilled` with `fn`'s return value, or `Errored` if `fn` throws.
+**Usage errors:** `taskBody` must be a function. `options` must be a table or nil.
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `fn` | `(token: Token) -> any` | The task body |
-| `opts` | `TaskOptions?` | Optional `{ Name: string? }` |
+### `Task.Delay<Value>(seconds: number, delayedCallback?: () -> Value): Task<Value?>`
 
-**Returns:** `Task<any>`
+Creates a task that fulfills after `seconds` seconds. If `delayedCallback` is provided, the task fulfills with its return value (or errors if it raises). Cancelling the task before the delay fires is a no-op (the timer continues but the result is discarded after settling).
 
-**Errors:**
-- `Task.Start: fn must be a function`
-- `Task.Start: opts must be a table or nil`
-- `Task.Start: Name must be a string or nil`
+**Usage errors:** `seconds` must be non-negative. `delayedCallback` must be a function or nil.
 
-```luau
-local t = Task.Start(function(token)
-    local ok = Task.Sleep(2, token)
-    if not ok then return end  -- cancelled during sleep
-    return "done"
-end)
+### `Task.Sleep(seconds: number, token?: Token): (boolean, string?)`
 
-t:Finally(function(status, value)
-    print(status, value)  -- "Fulfilled", "done"
-end)
-```
+Yields the calling coroutine for `seconds` seconds. Returns `(true, nil)` on completion, or `(false, reason)` if the token is cancelled. Must be called from a yieldable coroutine. If `token` is already cancelled before `Sleep` is called, returns immediately without sleeping.
 
----
+**Usage errors:** `seconds` must be non-negative. `token` must be a live token or nil. Must be called from a yieldable coroutine.
 
-#### `Task.Delay(seconds, fn?)`
+### `Task.Resolved<Value>(value: Value): Task<Value>`
 
-Creates a task that settles after `seconds` seconds. If `fn` is provided, it is called at that point and the task settles with its return value (or `Errored` if it throws). Without `fn`, the task fulfills with `nil`.
+Creates an already-fulfilled task with `value`.
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `seconds` | `number` | Must be `>= 0` |
-| `fn` | `(() -> any)?` | Optional thunk called after the delay |
+### `Task.Rejected(errorValue: unknown): Task<never>`
 
-**Returns:** `Task<any>`
+Creates an already-errored task with `errorValue`.
 
-**Errors:**
-- `Task.Delay: seconds must be non-negative`
-- `Task.Delay: fn must be a function or nil`
+### `Task.Cancelled(reason?: string): Task<never>`
 
-```luau
--- Wait 3 seconds, then do something:
-Task.Delay(3, function()
-    print("3 seconds elapsed")
-end):Finally(function(status)
-    print(status)  -- "Fulfilled"
-end)
-```
+Creates an already-cancelled task. Uses `Task.Reason.User` if `reason` is nil.
 
----
+## Public API — Combinators
 
-#### `Task.Sleep(seconds, token?)`
+### `Task.All<Value>(tasks: { Task<Value> }): Task<{ Value }>`
 
-Yields the current coroutine for `seconds` seconds. Returns `(true, nil)` on success, or `(false, reason)` if the token was cancelled. Must be called from a yieldable coroutine.
+Fulfills with an array of values when all tasks fulfill, in the original order. If any task fails or is cancelled, the combined task takes the same outcome and cancels siblings with `Task.Reason.Superseded`.
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `seconds` | `number` | Must be `>= 0` |
-| `token` | `Token?` | Optional cancellation token |
+**Usage errors:** `tasks` must be a non-empty dense array of valid task handles.
 
-**Returns:** `(boolean, string?)` — `(true, nil)` or `(false, cancelReason)`
+### `Task.Race<Value>(tasks: { Task<Value> }): Task<Value>`
 
-**Errors:**
-- `Task.Sleep: seconds must be non-negative`
-- `Task.Sleep: invalid token`
-- `Task.Sleep: must be called from a yieldable coroutine`
+Settles with the outcome of whichever task settles first. All other tasks are left running — they are not cancelled.
 
-```luau
-local t = Task.Start(function(token)
-    for i = 1, 5 do
-        local ok, reason = Task.Sleep(1, token)
-        if not ok then
-            print("cancelled:", reason)
-            return
-        end
-        print("step", i)
-    end
-end)
-```
+**Usage errors:** same as `All`.
 
----
+### `Task.Any<Value>(tasks: { Task<Value> }): Task<Value>`
 
-#### `Task.Resolved(value)`
+Fulfills with the value of the first task to fulfill. If all tasks fail or are cancelled, errors with `{ Failures = { ... } }`. On success, siblings are cancelled with `Task.Reason.Superseded`.
 
-Creates an already-fulfilled task.
+**Usage errors:** same as `All`.
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `value` | `any` | The fulfilled value |
+### `Task.AllSettled(tasks: { Task<unknown> }): Task<{ SettledResult }>`
 
-**Returns:** `Task<any>`
+Waits for all tasks to settle (regardless of outcome) and fulfills with an array of `SettledResult` records. Never fails.
 
-```luau
-local t = Task.Resolved(42)
-local ok, v = t:Await()  -- ok = true, v = 42
-```
+**Usage errors:** same as `All`.
 
----
+### `Task.Timeout<Value>(inner: Task<Value> | () -> Task<Value>, seconds: number, reason?: string): Task<Value>`
 
-#### `Task.Rejected(errorValue)`
+Wraps `inner` with a deadline. If `inner` does not settle within `seconds` seconds, cancels `inner` with `reason` (default `Task.Reason.Timeout`) and cancels the timeout task with the same reason. If `inner` settles before the deadline, the timeout is cancelled. If `inner` is a thunk, it is called immediately; if the thunk errors, the timeout task errors.
 
-Creates an already-errored task.
+**Usage errors:** `seconds` must be positive. `inner` must be a live task or a function returning a live task.
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `errorValue` | `unknown` | The error |
+### `Task.Retry<Value>(makeAttempt: (Token) -> Value | Task<Value>, options: RetryOptions): Task<Value>`
 
-**Returns:** `Task<any>`
+Runs `makeAttempt` up to `options.Count` times. Between attempts, sleeps for a delay computed from `options.Backoff` and `options.Base` (optionally jittered by `options.Jitter`). If `makeAttempt` returns a `Task`, awaits it. Succeeds on the first successful attempt. Errors with the last failure after all attempts are exhausted. Respects the token — stops retrying if the token is cancelled.
 
----
+**`RetryOptions`:**
+- `Count`: number of attempts (positive integer).
+- `Backoff`: `"Fixed"` (constant delay) or `"Expo"` (exponential backoff: `Base * 2^(attempt - 1)`).
+- `Base`: base delay in seconds (non-negative).
+- `Jitter`: fractional jitter applied to each delay (non-negative, or nil). Applied as `delay *= 1 + ((random * 2 - 1) * jitter)`.
 
-#### `Task.Cancelled(reason?)`
+**Usage errors:** `makeAttempt` must be a function. `options` must be a table with valid fields.
 
-Creates an already-cancelled task.
+### `Task.FromRoblox(robloxSignal: RBXScriptSignal, untilSignal?: RBXScriptSignal): Task<{ any }>`
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `reason` | `string?` | Optional cancellation reason |
+Creates a task that fulfills with the packed arguments of the first `robloxSignal` fire. If `untilSignal` is provided and fires first, the task fulfills with `nil`. Both Roblox connections are cleaned up when the task settles.
 
-**Returns:** `Task<any>`
+**Usage errors:** `robloxSignal` must be an `RBXScriptSignal`. `untilSignal` must be an `RBXScriptSignal` or nil.
 
----
+## Public API — Groups
 
-### Combinators
+### `Task.Group(options?: GroupOptions): TaskGroup`
 
-#### `Task.All(tasks)`
+Creates a new task group. Options: `Name` (string, optional).
 
-Fulfills when all tasks fulfill (with an array of their values). Cancels or errors immediately if any task fails, and cancels all remaining tasks with `Task.Reason.Superseded`.
+### `group:Add(task): TaskGroup`
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `tasks` | `{ Task<any> }` | Non-empty array |
+Adds `task` to the group. Only pending tasks are tracked; already-settled tasks are ignored. Returns `self` for chaining.
 
-**Returns:** `Task<{ any }>`
+**Usage errors:** group must not be destroyed. `task` must be a valid task handle.
 
-**Errors:**
-- `Task.All: tasks must be a non-empty dense array`
-- `Task.All: task at index {i} is not a valid Task`
+### `group:CancelAll(reason?: string): ()`
 
-```luau
-local combined = Task.All({ taskA, taskB, taskC })
-combined:Finally(function(status, values)
-    if status == Task.Status.Fulfilled then
-        print(values[1], values[2], values[3])
-    end
-end)
-```
+Cancels all currently pending tasks in the group. Uses `Task.Reason.ModeExit` if `reason` is nil.
 
----
+### `group:Destroy(reason?: string): ()`
 
-#### `Task.Race(tasks)`
+Cancels all pending tasks and marks the group as destroyed. Further `Add` calls raise. Safe to call multiple times.
 
-Settles with the first task to settle (in any status). Other tasks are not cancelled.
+### `group:Size(): number`
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `tasks` | `{ Task<any> }` | Non-empty array |
+Returns the number of pending tasks currently tracked.
 
-**Returns:** `Task<any>`
+### `group:Name(): string?`
 
-**Errors:**
-- `Task.Race: tasks must be a non-empty dense array`
-- `Task.Race: task at index {i} is not a valid Task`
+Returns the group's name or nil.
 
----
+## Public API — Utilities
 
-#### `Task.Any(tasks)`
+### `Task.IsTask(value: unknown): boolean`
 
-Fulfills with the first task to fulfill. If all tasks fail, settles as `Errored` with `{ Failures: { SettledResult } }`.
+Returns `true` if `value` is any task handle created by this module (pending or settled).
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `tasks` | `{ Task<any> }` | Non-empty array |
+### `Task.IsToken(value: unknown): boolean`
 
-**Returns:** `Task<any>`
+Returns `true` if `value` is a valid token handle.
 
-**Errors:**
-- `Task.Any: tasks must be a non-empty dense array`
-- `Task.Any: task at index {i} is not a valid Task`
+### `Task.IsGroup(value: unknown): boolean`
 
----
+Returns `true` if `value` is a valid group handle (live or destroyed).
 
-#### `Task.AllSettled(tasks)`
+### `Task.SetTracer(tracer: ((TraceEvent) -> ())?): ()`
 
-Waits for all tasks to settle (in any status), then fulfills with an array of `SettledResult` objects. Never cancels or errors.
+Registers a global tracer for task lifecycle events. Pass `nil` to remove. Tracer errors route through `ErrorHandler.Protect({ Module = "Task", Phase = "Tracer" })`. Only one tracer is active at a time.
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `tasks` | `{ Task<any> }` | Non-empty array |
+## Task Instance API
 
-**Returns:** `Task<{ SettledResult }>`
+### `task:Token(): Token`
 
-**`SettledResult` fields:**
+Returns the cancellation token for this task.
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `Status` | `Status` | The final status |
-| `Value` | `unknown?` | Fulfilled value (if `Status == "Fulfilled"`) |
-| `Error` | `unknown?` | Error value (if `Status == "Errored"`) |
-| `Reason` | `string?` | Cancel reason (if `Status == "Cancelled"`) |
+### `task:Cancel(reason?: string): ()`
 
-**Errors:**
-- `Task.AllSettled: tasks must be a non-empty dense array`
-- `Task.AllSettled: task at index {i} is not a valid Task`
+Cancels the task with `reason` (default `Task.Reason.User`). No-op if already settled. Idempotent.
 
----
+### `task:Status(): Status`
 
-#### `Task.Timeout(inner, seconds, reason?)`
+Returns the current status string.
 
-Wraps a task (or a thunk returning a task) with a timeout. If the inner task doesn't complete within `seconds`, it is cancelled with `reason` (default: `Task.Reason.Timeout`).
+### `task:IsPending() / IsFulfilled() / IsCancelled() / IsErrored() / IsDone(): boolean`
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `inner` | `Task<any> \| (() -> Task<any>)` | The task or a thunk that creates it |
-| `seconds` | `number` | Must be `> 0` |
-| `reason` | `string?` | Custom cancellation reason |
+Status predicates. `IsDone` is `true` for any non-pending status.
 
-**Returns:** `Task<any>` — mirrors inner on success; cancels with reason on timeout
+### `task:Finally(callback: (status: Status, value: unknown?) -> ()): Task<Value>`
 
-**Errors:**
-- `Task.Timeout: seconds must be positive`
-- `Task.Timeout: thunk errored: {error}` — thunk threw
-- `Task.Timeout: thunk must return a Task`
-- `Task.Timeout: inner must be a Task or function returning a Task`
+Registers a callback to run when the task settles. If already settled, defers via `Scheduler.Defer`. `value` is the fulfilled value, error value, or cancellation reason string depending on `status`. Callback errors route through `ErrorHandler.Protect({ Module = "Task", Phase = "Finally" })`. Returns `self` for chaining.
 
-```luau
-local withTimeout = Task.Timeout(longRunningTask, 5)
-withTimeout:Finally(function(status, value)
-    if status == Task.Status.Cancelled then
-        print("timed out!")
-    end
-end)
-```
+### `task:Await(token?: Token): (boolean, Value | unknown)`
 
----
+Yields the calling coroutine until the task settles. Returns `(true, value)` on fulfillment or `(false, errorOrReason)` on failure/cancellation. If `token` is provided and is already cancelled, returns immediately. If `token` is cancelled while awaiting, resumes with `(false, reason)`.
 
-#### `Task.Retry(makeTask, opts)`
+**Usage errors:** must be called from a yieldable coroutine. `token` must be a live token or nil.
 
-Retries a task-producing function up to `Count` times. Succeeds as soon as any attempt fulfills. After all attempts fail, settles as `Errored` with the last error.
+### `task:Unwrap(token?: Token): Value`
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `makeTask` | `(token: Token) -> Task<any>` | Returns a new task attempt |
-| `opts` | `RetryOptions` | Required configuration |
+Like `Await` but raises on failure/cancellation instead of returning `false`. Equivalent to asserting success.
 
-**`RetryOptions` fields:**
+### `task:Result(): (boolean, Value?)`
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `Count` | `number` | ✓ | Positive integer; max attempts |
-| `Backoff` | `"Fixed" \| "Expo"` | ✓ | Use `Task.Backoff.*` constants |
-| `Base` | `number` | ✓ | Base delay in seconds; `>= 0` |
-| `Jitter` | `number?` | — | Random multiplier `>= 0`; `0.5` = ±50% |
+Returns `(true, value)` if fulfilled, `(false, nil)` otherwise. Non-blocking — always returns immediately.
 
-**Returns:** `Task<any>`
+### `task:Error(): (boolean, unknown?)`
 
-**Errors:**
-- `Task.Retry: opts must be a table`
-- `Task.Retry: Count must be a positive integer`
-- `Task.Retry: Backoff must be 'Fixed' or 'Expo'`
-- `Task.Retry: Base must be >= 0`
-- `Task.Retry: Jitter must be >= 0 or nil`
-- `Task.Retry: makeTask must be a function`
+Returns `(true, errorValue)` if errored, `(false, nil)` otherwise. Non-blocking.
 
-```luau
-local result = Task.Retry(function(token)
-    return Task.Start(function(_t)
-        return fetchData()  -- may throw
-    end)
-end, {
-    Count   = 3,
-    Backoff = Task.Backoff.Expo,
-    Base    = 1,
-    Jitter  = 0.3,
-})
-```
+### `task:Name(): string?`
 
----
+Returns the task's name or nil.
 
-#### `Task.FromRoblox(rbxSignal, untilSignal?)`
+## Token Instance API
 
-Creates a task that fulfills when `rbxSignal` fires (payload is `table.pack(...)`). If `untilSignal` fires first, the task fulfills with `nil`. Cancellation via token also resolves the task.
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `rbxSignal` | `RBXScriptSignal` | The Roblox signal to await |
-| `untilSignal` | `RBXScriptSignal?` | Optional stop signal |
-
-**Returns:** `Task<table.pack result>`
-
-**Errors:**
-- `Task.FromRoblox: rbxSignal must be an RBXScriptSignal`
-- `Task.FromRoblox: untilSignal must be an RBXScriptSignal`
-
----
-
-### TaskGroup
-
-#### `Task.Group(opts?)`
-
-Creates a group that tracks pending tasks and supports bulk operations.
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `opts` | `{ Name: string? }?` | Optional name |
-
-**Returns:** `TaskGroup`
-
-**Errors:**
-- `Task.Group: opts must be a table or nil`
-- `Task.Group: Name must be a string or nil`
-
----
-
-#### `group:Add(task)`
-
-Adds a task to the group. No-op if the task is already done. Returns `self`.
-
-**Errors:**
-- `Group.Add: group is destroyed`
-- `Group.Add: invalid task handle`
-
----
-
-#### `group:CancelAll(reason?)`
-
-Cancels all pending tasks in the group. Default reason: `Task.Reason.ModeExit`.
-
----
-
-#### `group:Size()`
-
-Returns the count of currently-pending tasks.
-
-**Returns:** `number`
-
----
-
-#### `group:Name()`
-
-Returns the group's name, or `nil`.
-
-**Returns:** `string?`
-
----
-
-#### `group:Destroy(reason?)`
-
-Cancels all pending tasks and marks the group as destroyed. Default reason: `Task.Reason.ModeExit`.
-
----
-
-### Predicates
-
-#### `Task.IsTask(value)` / `Task.IsToken(value)` / `Task.IsGroup(value)`
-
-Return `true` if `value` is a valid handle of the respective type.
-
----
-
-### Tracing
-
-#### `Task.SetTracer(fn?)`
-
-Installs a global tracer called on every task lifecycle event. Pass `nil` to remove.
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `fn` | `((TraceEvent) -> ())?` | Called with a `TraceEvent` table |
-
-**`TraceEvent` fields:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `Event` | `string` | `"Start"`, `"Done"`, `"Cancel"`, or `"Error"` |
-| `Name` | `string?` | Task name, if set |
-| `Status` | `Status?` | Current task status at event time |
-
----
-
-### Task Instance Methods
-
-#### `task:Token()`
-
-Returns the task's cancellation token.
-
-**Returns:** `Token`
-
-**Errors:** `Task.Token: invalid task handle`
-
----
-
-#### `task:Cancel(reason?)`
-
-Cancels the task. No-op if already settled. Default reason: `Task.Reason.User`.
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `reason` | `string?` | Optional reason string |
-
----
-
-#### `task:Status()`
-
-Returns the current status.
-
-**Returns:** `"Pending" | "Fulfilled" | "Cancelled" | "Errored"`
-
----
-
-#### `task:IsPending()` / `task:IsFulfilled()` / `task:IsCancelled()` / `task:IsErrored()` / `task:IsDone()`
-
-Status predicates. `IsDone()` returns `true` for any non-Pending status.
-
----
-
-#### `task:Finally(fn)`
-
-Registers `fn` to run when the task settles. If already settled, schedules `fn` via `Scheduler.Defer`. Returns `self` for chaining.
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `fn` | `(status: Status, value: unknown?) -> ()` | `value` is the result, error, or cancel reason depending on `status` |
-
-**Errors:**
-- `Task.Finally: fn must be a function`
-- `Task.Finally: invalid task handle`
-
-```luau
-task:Finally(function(status, value)
-    if status == Task.Status.Fulfilled then
-        print("result:", value)
-    elseif status == Task.Status.Errored then
-        warn("error:", value)
-    else
-        print("cancelled:", value)  -- value is reason string
-    end
-end)
-```
-
----
-
-#### `task:Await(token?)`
-
-Yields until the task settles, then returns `(true, value)` on fulfillment or `(false, errorOrReason)` on error/cancel. Passing a `token` allows the `Await` itself to be cancelled.
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `token` | `Token?` | Optional; if cancelled, `Await` returns `(false, reason)` immediately |
-
-**Returns:** `(boolean, any)` — `(true, value)` or `(false, errorOrReason)`
-
-**Errors:**
-- `Task.Await: invalid task handle`
-- `Task.Await: invalid token`
-- `Task.Await: must be called from a yieldable coroutine`
-
-```luau
-local ok, value = someTask:Await()
-if ok then
-    print("got:", value)
-end
-```
-
----
-
-#### `task:Unwrap(token?)`
-
-Like `Await`, but throws on failure instead of returning `(false, ...)`.
-
-**Returns:** `T`
-
-**Errors:** re-throws the error or cancel reason on failure
-
----
-
-#### `task:Result()`
-
-Returns `(true, value)` if fulfilled, `(false, nil)` otherwise. Never yields.
-
-**Returns:** `(boolean, T?)`
-
----
-
-#### `task:Error()`
-
-Returns `(true, errorValue)` if errored, `(false, nil)` otherwise.
-
-**Returns:** `(boolean, unknown?)`
-
----
-
-#### `task:Name()`
-
-Returns the task name, or `nil`.
-
-**Returns:** `string?`
-
----
-
-### Token Instance Methods
-
-#### `token:Cancelled()`
+### `token:Cancelled(): boolean`
 
 Returns `true` if the token has been cancelled.
 
-**Returns:** `boolean`
+### `token:Reason(): string?`
 
----
+Returns the cancellation reason string, or nil if not cancelled.
 
-#### `token:Reason()`
+### `token:OnCancel(callback: (reason: string?) -> ()): Connection.Connection`
 
-Returns the cancellation reason, or `nil` if not cancelled.
+Registers `callback` to be called when the token is cancelled. If the token is already cancelled, defers the call via `Scheduler.Defer` and returns an already-disconnected connection. Callback errors route through `ErrorHandler.Protect({ Module = "Task", Phase = "TokenCancel" })`.
 
-**Returns:** `string?`
+**Usage errors:** `callback` must be a function.
 
----
+## Lifecycle behavior
 
-#### `token:OnCancel(fn)`
+A task handle is live from creation until GC. Task records are stored in a weak-keyed map, so they are eligible for collection when no references remain. Cancellation is final — once cancelled, a task cannot be revived.
 
-Registers `fn` to run when the token is cancelled. If already cancelled, schedules `fn` via `Scheduler.Defer`. Returns an already-disconnected Connection (the callback still fires).
+Task bodies (in `Start`) are run asynchronously via `Scheduler.Defer`. They do not run synchronously inside `Start`.
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `fn` | `(reason: string?) -> ()` | Called with the cancellation reason |
+## Cancellation behavior
 
-**Returns:** `Connection.Connection` — disconnect to unregister
+Cancelling a task that is already settled is a no-op. Cancelling a pending task:
+1. Marks the task as `Cancelled` with the given reason.
+2. Cancels the associated token (fires `OnCancel` callbacks via `Scheduler.Defer`).
+3. Schedules all `Finally` callbacks via `Scheduler.Defer`.
 
-**Errors:**
-- `Token.OnCancel: fn must be a function`
-- `Token.OnCancel: invalid token handle`
+If the task body is still running when the task is cancelled (e.g., it is awaiting another task), the body's eventual return value is discarded because `SettlePendingTask` checks that status is still `Pending`.
 
-```luau
-local t = Task.Start(function(token)
-    local conn = token:OnCancel(function(reason)
-        print("cancelled because:", reason)
-        -- Run cleanup here
-    end)
-    -- Long-running loop:
-    while not token:Cancelled() do
-        Task.Sleep(0.1, token)
-    end
-    conn:Disconnect()  -- no longer needed
-end)
-```
+## Error behavior
 
----
+- Calling methods on an invalid task handle (not created by this module) raises immediately.
+- `Await`/`Sleep` on a non-yieldable coroutine raises immediately.
+- Body errors in `Start` settle the task as `Errored` — they do not propagate to the caller of `Start`.
+- `Finally` callback errors are routed through `ErrorHandler.Protect` and do not affect other callbacks.
+- Tracer errors are routed through `ErrorHandler.Protect`.
 
-## Gotchas
+## Scheduler behavior
 
-- **Tasks start deferred.** `Task.Start` schedules the coroutine via `Scheduler.Defer`. The function body does not run synchronously — `Finally` handlers may be registered safely before the body executes.
-- **Cancellation is cooperative.** Cancelling a task signals the token; the task body must check `token:Cancelled()` or use `Task.Sleep` (which returns `false` when cancelled) to actually stop.
-- **`Finally` callbacks are always deferred.** Even if a task is already settled when `Finally` is called, `fn` runs via `Scheduler.Defer`, never synchronously.
-- **`Await` requires a yieldable coroutine.** If called from non-coroutine code (module top level, or `init`), it throws. Always call `Await` inside a `Task.Start` body or equivalent coroutine.
-- **`Task.Retry` inner tasks use their own child tokens.** Cancelling the outer retry task propagates to the current child token. The retry loop checks the outer token between attempts.
-- **`Task.Delay` fn errors settle the task as Errored.** If the thunk passed to `Delay` throws, the resulting task is `Errored`, not `Cancelled`.
-- **`Task.All` cancels siblings on first failure.** Any error or cancellation from one task immediately cancels all remaining pending siblings with `Task.Reason.Superseded`.
-- **`Task.Any` collects all failures.** Only settles as `Errored` after every task has failed, producing a `{ Failures }` table. Use when you want the first success from a pool of fallibles.
-- **TaskGroup does not own tasks.** Adding a task to a group does not prevent external cancellation. `CancelAll` only cancels tasks still in the group's `PendingTasks` set.
+- `Task.Start` defers the body via `Scheduler.Defer`.
+- `Task.Delay` uses `Scheduler.Delay`; the handle is cancelled when the task settles.
+- `Task.Sleep` uses `Scheduler.Delay`; the handle is cancelled via the token's `OnCancel`.
+- `Finally` callbacks are delivered via `Scheduler.Defer`.
+- `Token.OnCancel` callbacks are deferred via `Scheduler.Defer`.
+- `task:Await` and `token:OnCancel` on already-settled/cancelled handles defer the callback.
 
----
+## Nil behavior
 
-## Complete Example
+`nil` is a valid fulfilled value. `Task.Resolved(nil)` creates a fulfilled task with `nil`. `task:Result()` returns `(true, nil)` for a fulfilled task whose value is `nil`.
+
+## Not implemented / intentionally omitted
+
+- `Task.Defer`: use `Scheduler.Defer` directly.
+- Task priorities or scheduling order guarantees.
+- Promise-style `Then`/`Catch` chaining: use `Finally` or `Await`.
+- Structured concurrency beyond groups.
+
+## Example
 
 ```luau
 local Task = require(path.to.Task)
 
--- Fetch with retry and timeout.
-local function fetchWithRetry(url: string): Task.Task<string>
-    return Task.Timeout(
-        Task.Retry(function(token)
-            return Task.Start(function(_t)
-                -- Simulated fetch that may fail
-                local data = httpGet(url)
-                return data
-            end)
-        end, {
-            Count   = 3,
-            Backoff = Task.Backoff.Expo,
-            Base    = 0.5,
-            Jitter  = 0.2,
-        }),
-        10,
-        "FetchTimeout"
-    )
-end
-
-local group = Task.Group({ Name = "FetchGroup" })
-
-local t = Task.Start(function(token)
-    local ok, data = fetchWithRetry("https://example.com/api"):Await(token)
+-- Basic start
+local t: Task.Task<number> = Task.Start(function(token: Task.Token): number
+    local ok, reason = Task.Sleep(1, token)
     if not ok then
-        warn("fetch failed:", data)
-        return
+        error(reason)
     end
-    print("got data:", data)
-end)
-group:Add(t)
-
-t:Finally(function(status)
-    print("task finished with:", status)
+    return 42
 end)
 
--- Cancel everything after 15 seconds if still running
-Task.Delay(15, function()
-    group:CancelAll("Shutdown")
+local success, value = t:Await()
+-- success = true, value = 42
+
+-- Retry with exponential backoff
+local attempt: Task.Task<string> = Task.Retry(function(token: Task.Token): string
+    local ok, result = riskyOperation():Await(token)
+    if not ok then
+        error(result)
+    end
+    return result :: string
+end, {
+    Count = 5,
+    Backoff = Task.Backoff.Expo,
+    Base = 0.5,
+    Jitter = 0.2,
+})
+
+-- Timeout
+local withDeadline = Task.Timeout(attempt, 10, Task.Reason.Timeout)
+
+-- Group
+local group: Task.TaskGroup = Task.Group({ Name = "combat" })
+group:Add(Task.Start(function(token) ... end))
+group:Add(Task.Start(function(token) ... end))
+
+group:CancelAll(Task.Reason.ModeExit)
+group:Destroy()
+
+-- Cancellation token
+local t2 = Task.Start(function(token: Task.Token)
+    local connection = token:OnCancel(function(reason)
+        print("cancelled:", reason)
+    end)
+
+    Task.Sleep(5, token)
+    connection:Disconnect()
 end)
+
+t2:Cancel(Task.Reason.User)
+
+-- AllSettled
+local results = Task.AllSettled({ t, t2 }):Await()
 ```
-

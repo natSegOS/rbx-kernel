@@ -1,6 +1,5 @@
 --!strict
 
-local Connection = require(script.Parent.Parent.Connection)
 local ErrorHandler = require(script.Parent.Parent.ErrorHandler)
 local Scheduler = require(script.Parent.Parent.Scheduler)
 local Types = require(script.Parent._Types)
@@ -17,14 +16,13 @@ type StatusSet = Types.StatusSet
 type ReasonSet = Types.ReasonSet
 type BackoffSet = Types.BackoffSet
 
-
 type FinallyCallback = (status: Status, value: unknown?) -> ()
 type CancellationCallback = (reason: string?) -> ()
 
 export type TokenRecord = {
 	Cancelled: boolean,
 	Reason: string?,
-	CancellationCallbacks: { CancellationCallback },
+	CancellationCallbacks: { CancellationCallback }?,
 }
 
 export type TaskRecord = {
@@ -35,7 +33,7 @@ export type TaskRecord = {
 	Name: string?,
 	Token: Token,
 	TokenRecord: TokenRecord,
-	FinallyCallbacks: { FinallyCallback },
+	FinallyCallbacks: { FinallyCallback }?,
 }
 
 export type GroupRecord = {
@@ -45,17 +43,9 @@ export type GroupRecord = {
 }
 
 
-local taskHandleMethods = {}
-local tokenHandleMethods = {}
-local groupHandleMethods = {}
-
 local taskRecords: { [Task<any>]: TaskRecord } = setmetatable({}, { __mode = "k" }) :: any
 local tokenRecords: { [Token]: TokenRecord } = setmetatable({}, { __mode = "k" }) :: any
 local groupRecords: { [TaskGroup]: GroupRecord } = setmetatable({}, { __mode = "k" }) :: any
-
-local taskMetatable = table.freeze({ __index = taskHandleMethods, __metatable = "Task" })
-local tokenMetatable = table.freeze({ __index = tokenHandleMethods, __metatable = "Task.Token" })
-local groupMetatable = table.freeze({ __index = groupHandleMethods, __metatable = "Task.Group" })
 
 local activeTracer: ((TraceEvent) -> ())? = nil
 
@@ -126,14 +116,31 @@ function Records.EmitTrace(eventName: "Start" | "Done" | "Cancel" | "Error", tas
 end
 
 
+-- ── Lazy-append helpers ───────────────────────────────────────────────────────
+
+function Records.AppendToFinallyCallbacks(taskRecord: TaskRecord, callback: FinallyCallback): ()
+	if taskRecord.FinallyCallbacks == nil then
+		taskRecord.FinallyCallbacks = {}
+	end
+	table.insert(taskRecord.FinallyCallbacks :: { FinallyCallback }, callback)
+end
+
+function Records.AppendToCancellationCallbacks(tokenRecord: TokenRecord, callback: CancellationCallback): ()
+	if tokenRecord.CancellationCallbacks == nil then
+		tokenRecord.CancellationCallbacks = {}
+	end
+	table.insert(tokenRecord.CancellationCallbacks :: { CancellationCallback }, callback)
+end
+
+
 -- ── Record creation ───────────────────────────────────────────────────────────
 
-function Records.CreateTokenRecord(): (Token, TokenRecord)
-	local token = setmetatable({}, tokenMetatable) :: any
+function Records.CreateTokenRecord(tokenMeta: { [string]: any }): (Token, TokenRecord)
+	local token = setmetatable({}, tokenMeta) :: any
 	local tokenRecord: TokenRecord = {
 		Cancelled = false,
 		Reason = nil,
-		CancellationCallbacks = {},
+		CancellationCallbacks = nil,
 	}
 
 	tokenRecords[token] = tokenRecord
@@ -141,9 +148,13 @@ function Records.CreateTokenRecord(): (Token, TokenRecord)
 	return token, tokenRecord
 end
 
-function Records.CreatePendingTaskRecord(name: string?): (Task<any>, TaskRecord)
-	local token, tokenRecord = Records.CreateTokenRecord()
-	local task = setmetatable({}, taskMetatable) :: any
+function Records.CreatePendingTaskRecord(
+	taskMeta: { [string]: any },
+	tokenMeta: { [string]: any },
+	name: string?
+): (Task<any>, TaskRecord)
+	local token, tokenRecord = Records.CreateTokenRecord(tokenMeta)
+	local task = setmetatable({}, taskMeta) :: any
 	local taskRecord: TaskRecord = {
 		Status = Records.Status.Pending,
 		Value = nil,
@@ -152,7 +163,7 @@ function Records.CreatePendingTaskRecord(name: string?): (Task<any>, TaskRecord)
 		Name = name,
 		Token = token,
 		TokenRecord = tokenRecord,
-		FinallyCallbacks = {},
+		FinallyCallbacks = nil,
 	}
 
 	taskRecords[task] = taskRecord
@@ -161,8 +172,8 @@ function Records.CreatePendingTaskRecord(name: string?): (Task<any>, TaskRecord)
 	return task, taskRecord
 end
 
-function Records.CreateGroupRecord(name: string?): (TaskGroup, GroupRecord)
-	local group = setmetatable({}, groupMetatable) :: any
+function Records.CreateGroupRecord(groupMeta: { [string]: any }, name: string?): (TaskGroup, GroupRecord)
+	local group = setmetatable({}, groupMeta) :: any
 	local groupRecord: GroupRecord = {
 		Name = name,
 		Destroyed = false,
@@ -231,14 +242,16 @@ function Records.CancelToken(tokenRecord: TokenRecord, reason: string?): ()
 	tokenRecord.Reason = reason
 
 	local callbacks = tokenRecord.CancellationCallbacks
-	tokenRecord.CancellationCallbacks = {}
+	tokenRecord.CancellationCallbacks = nil
 
-	for _, callback in callbacks do
-		Scheduler.Defer(function()
-			ErrorHandler.Protect(function()
-				callback(reason)
-			end, "Task", "TokenCancel")
-		end)
+	if callbacks ~= nil then
+		for _, callback in callbacks do
+			Scheduler.Defer(function()
+				ErrorHandler.Protect(function()
+					callback(reason)
+				end, "Task", "TokenCancel")
+			end)
+		end
 	end
 end
 
@@ -258,7 +271,12 @@ function Records.SettlePendingTask(taskRecord: TaskRecord, status: Status, value
 		taskRecord.Error = value
 	end
 
-	Records.EmitTrace(if status == Records.Status.Errored then "Error" elseif status == Records.Status.Cancelled then "Cancel" else "Done", taskRecord)
+	Records.EmitTrace(
+		if status == Records.Status.Errored then "Error"
+		elseif status == Records.Status.Cancelled then "Cancel"
+		else "Done",
+		taskRecord
+	)
 	Records.ScheduleFinallyCallbacks(taskRecord)
 end
 
@@ -269,10 +287,17 @@ end
 
 function Records.ScheduleFinallyCallbacks(taskRecord: TaskRecord): ()
 	local callbacks = taskRecord.FinallyCallbacks
-	taskRecord.FinallyCallbacks = {}
+	taskRecord.FinallyCallbacks = nil
+
+	if callbacks == nil then
+		return
+	end
 
 	local status = taskRecord.Status
-	local settledValue = if status == Records.Status.Fulfilled then taskRecord.Value elseif status == Records.Status.Errored then taskRecord.Error else taskRecord.Reason
+	local settledValue =
+		if status == Records.Status.Fulfilled then taskRecord.Value
+		elseif status == Records.Status.Errored then taskRecord.Error
+		else taskRecord.Reason
 
 	for _, callback in callbacks do
 		Scheduler.Defer(function()
@@ -320,258 +345,6 @@ function Records.ValidateGroupOptions(options: GroupOptions?, usagePrefix: strin
 	Validation.ensureValueIsStringOrNil(options.Name, `{usagePrefix}: Name must be a string or nil`)
 
 	return options.Name
-end
-
-
--- ── Task handle methods ───────────────────────────────────────────────────────
-
-function taskHandleMethods:Token(): Token
-	return Records.GetTaskRecord(self :: any, "Task.Token: invalid task handle").Token
-end
-
-function taskHandleMethods:Cancel(reason: string?): ()
-	Records.CancelTask(self :: any, reason)
-end
-
-function taskHandleMethods:Status(): Status
-	return Records.GetTaskRecord(self :: any, "Task.Status: invalid task handle").Status
-end
-
-function taskHandleMethods:IsPending(): boolean
-	return Records.GetTaskRecord(self :: any, "Task.IsPending: invalid task handle").Status == Records.Status.Pending
-end
-
-function taskHandleMethods:IsFulfilled(): boolean
-	return Records.GetTaskRecord(self :: any, "Task.IsFulfilled: invalid task handle").Status == Records.Status.Fulfilled
-end
-
-function taskHandleMethods:IsCancelled(): boolean
-	return Records.GetTaskRecord(self :: any, "Task.IsCancelled: invalid task handle").Status == Records.Status.Cancelled
-end
-
-function taskHandleMethods:IsErrored(): boolean
-	return Records.GetTaskRecord(self :: any, "Task.IsErrored: invalid task handle").Status == Records.Status.Errored
-end
-
-function taskHandleMethods:IsDone(): boolean
-	return Records.GetTaskRecord(self :: any, "Task.IsDone: invalid task handle").Status ~= Records.Status.Pending
-end
-
-function taskHandleMethods:Finally(callback: (status: Status, value: unknown?) -> ()): any
-	Validation.ensureValueIsFunction(callback, "Task.Finally: fn must be a function")
-
-	local taskRecord = Records.GetTaskRecord(self :: any, "Task.Finally: invalid task handle")
-
-	if taskRecord.Status == Records.Status.Pending then
-		table.insert(taskRecord.FinallyCallbacks, callback)
-	else
-		local status = taskRecord.Status
-		local settledValue = if status == Records.Status.Fulfilled then taskRecord.Value elseif status == Records.Status.Errored then taskRecord.Error else taskRecord.Reason
-
-		Scheduler.Defer(function()
-			ErrorHandler.Protect(function()
-				callback(status :: any, settledValue)
-			end, "Task", "Finally", taskRecord.Name)
-		end)
-	end
-
-	return self
-end
-
-function taskHandleMethods:Await(token: Token?): (boolean, any)
-	local taskRecord = Records.GetTaskRecord(self :: any, "Task.Await: invalid task handle")
-
-	if token ~= nil and not Records.ValueIsLiveToken(token) then
-		Validation.raiseUsageError("Task.Await: invalid token")
-	end
-
-	if taskRecord.Status ~= Records.Status.Pending then
-		return Records.ReadSettledTaskResult(taskRecord)
-	end
-
-	local runningCoroutine = coroutine.running()
-
-	if runningCoroutine == nil or not coroutine.isyieldable() then
-		Validation.raiseUsageError("Task.Await: must be called from a yieldable coroutine")
-	end
-
-	local resumed = false
-	local cancellationConnection: Connection.Connection? = nil
-
-	local function resumeAwait(success: boolean, value: unknown?): ()
-		if resumed then
-			return
-		end
-
-		resumed = true
-
-		if cancellationConnection ~= nil then
-			cancellationConnection:Disconnect()
-		end
-
-		coroutine.resume(runningCoroutine, success, value)
-	end
-
-	if token ~= nil then
-		local awaitTokenRecord = Records.GetTokenRecord(token, "Task.Await: invalid token")
-
-		if awaitTokenRecord.Cancelled then
-			return false, awaitTokenRecord.Reason
-		end
-
-		cancellationConnection = token:OnCancel(function(reason)
-			resumeAwait(false, reason)
-		end)
-	end
-
-	self:Finally(function(status, value)
-		if status == Records.Status.Fulfilled then
-			resumeAwait(true, value)
-		else
-			resumeAwait(false, value)
-		end
-	end)
-
-	return coroutine.yield()
-end
-
-function taskHandleMethods:Unwrap(token: Token?): any
-	local success, value = self:Await(token)
-
-	if success then
-		return value
-	end
-
-	error(value, 2)
-end
-
-function taskHandleMethods:Result(): (boolean, any)
-	local taskRecord = Records.GetTaskRecord(self :: any, "Task.Result: invalid task handle")
-
-	if taskRecord.Status == Records.Status.Fulfilled then
-		return true, taskRecord.Value
-	end
-
-	return false, nil
-end
-
-function taskHandleMethods:Error(): (boolean, any)
-	local taskRecord = Records.GetTaskRecord(self :: any, "Task.Error: invalid task handle")
-
-	if taskRecord.Status == Records.Status.Errored then
-		return true, taskRecord.Error
-	end
-
-	return false, nil
-end
-
-function taskHandleMethods:Name(): string?
-	return Records.GetTaskRecord(self :: any, "Task.Name: invalid task handle").Name
-end
-
-
--- ── Token handle methods ──────────────────────────────────────────────────────
-
-function tokenHandleMethods:Cancelled(): boolean
-	return Records.GetTokenRecord(self :: any, "Token.Cancelled: invalid token handle").Cancelled
-end
-
-function tokenHandleMethods:Reason(): string?
-	return Records.GetTokenRecord(self :: any, "Token.Reason: invalid token handle").Reason
-end
-
-function tokenHandleMethods:OnCancel(callback: (reason: string?) -> ()): Connection.Connection
-	Validation.ensureValueIsFunction(callback, "Token.OnCancel: fn must be a function")
-
-	local tokenRecord = Records.GetTokenRecord(self :: any, "Token.OnCancel: invalid token handle")
-
-	if tokenRecord.Cancelled then
-		Scheduler.Defer(function()
-			ErrorHandler.Protect(function()
-				callback(tokenRecord.Reason)
-			end, "Task", "TokenCancel")
-		end)
-
-		local alreadyDisconnectedConnection = Connection.New(nil)
-		alreadyDisconnectedConnection:Disconnect()
-		return alreadyDisconnectedConnection
-	end
-
-	local callbackIsConnected = true
-	table.insert(tokenRecord.CancellationCallbacks, callback)
-
-	return Connection.New(function()
-		if not callbackIsConnected then
-			return
-		end
-
-		callbackIsConnected = false
-
-		local callbackIndex = table.find(tokenRecord.CancellationCallbacks, callback)
-		if callbackIndex ~= nil then
-			table.remove(tokenRecord.CancellationCallbacks, callbackIndex)
-		end
-	end)
-end
-
-
--- ── Group handle methods ──────────────────────────────────────────────────────
-
-function groupHandleMethods:Add(task: Task<any>): any
-	local groupRecord = Records.GetGroupRecord(self :: any, "Group.Add: invalid group handle")
-
-	if groupRecord.Destroyed then
-		Validation.raiseUsageError("Group.Add: group is destroyed")
-	end
-
-	if not Records.ValueIsLiveTask(task) then
-		Validation.raiseUsageError("Group.Add: invalid task handle")
-	end
-
-	if not task:IsDone() then
-		groupRecord.PendingTasks[task] = true
-		task:Finally(function()
-			groupRecord.PendingTasks[task] = nil
-		end)
-	end
-
-	return self
-end
-
-function groupHandleMethods:CancelAll(reason: string?): ()
-	local groupRecord = Records.GetGroupRecord(self :: any, "Group.CancelAll: invalid group handle")
-	local cancellationReason = reason or Records.Reason.ModeExit
-
-	for task in groupRecord.PendingTasks do
-		task:Cancel(cancellationReason)
-	end
-end
-
-function groupHandleMethods:Destroy(reason: string?): ()
-	local groupRecord = Records.GetGroupRecord(self :: any, "Group.Destroy: invalid group handle")
-
-	if groupRecord.Destroyed then
-		return
-	end
-
-	groupRecord.Destroyed = true
-	;(self :: any):CancelAll(reason or Records.Reason.ModeExit)
-	table.clear(groupRecord.PendingTasks)
-end
-
-function groupHandleMethods:Size(): number
-	local groupRecord = Records.GetGroupRecord(self :: any, "Group.Size: invalid group handle")
-	local size = 0
-
-	for _ in groupRecord.PendingTasks do
-		size += 1
-	end
-
-	return size
-end
-
-function groupHandleMethods:Name(): string?
-	return Records.GetGroupRecord(self :: any, "Group.Name: invalid group handle").Name
 end
 
 

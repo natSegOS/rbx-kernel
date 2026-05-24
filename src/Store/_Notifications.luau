@@ -71,8 +71,12 @@ function Notifications.RecomputeDerivedStore(storeHandle: any): ()
 	storeRecord.Value = computedValue
 	Notifications.MarkStoreDirty(storeHandle, oldValue)
 
-	for _, derivedConsumer in storeRecord.DerivedConsumers do
-		Notifications.RecomputeDerivedStore(derivedConsumer)
+	local derivedConsumers = storeRecord.DerivedConsumers
+
+	if derivedConsumers ~= nil then
+		for _, derivedConsumer in derivedConsumers do
+			Notifications.RecomputeDerivedStore(derivedConsumer)
+		end
 	end
 end
 
@@ -89,25 +93,29 @@ function Notifications.FlushStore(storeHandle: any): ()
 	storeRecord.Dirty = false
 	storeRecord.DirtyOldValue = nil
 
-	local subscribersSnapshot = table.clone(storeRecord.Subscribers)
+	local subscribers = storeRecord.Subscribers
 
-	for _, subscriberRecord in subscribersSnapshot do
-		if subscriberRecord.Connected then
-			ErrorHandler.Protect(function()
-				subscriberRecord.Listener(newValue, oldValue)
-			end, "Store", "Subscribe")
+	if subscribers ~= nil then
+		local subscribersSnapshot = table.clone(subscribers)
+
+		for _, subscriberRecord in subscribersSnapshot do
+			if subscriberRecord.Connected then
+				ErrorHandler.Protect(function()
+					subscriberRecord.Listener(newValue, oldValue)
+				end, "Store", "Subscribe")
+			end
 		end
-	end
 
-	local connectedSubscribers = {}
+		local connectedSubscribers = {}
 
-	for _, subscriberRecord in storeRecord.Subscribers do
-		if subscriberRecord.Connected then
-			table.insert(connectedSubscribers, subscriberRecord)
+		for _, subscriberRecord in storeRecord.Subscribers :: { any } do
+			if subscriberRecord.Connected then
+				table.insert(connectedSubscribers, subscriberRecord)
+			end
 		end
-	end
 
-	storeRecord.Subscribers = connectedSubscribers
+		storeRecord.Subscribers = if #connectedSubscribers > 0 then connectedSubscribers else nil
+	end
 
 	if storeRecord.ChangedSignal ~= nil and not storeRecord.ChangedSignal:IsDestroyed() then
 		storeRecord.ChangedSignal:Fire({
@@ -116,15 +124,18 @@ function Notifications.FlushStore(storeHandle: any): ()
 		})
 	end
 
-	local waitersSnapshot = table.clone(storeRecord.Waiters)
-	table.clear(storeRecord.Waiters)
+	local waiters = storeRecord.Waiters
 
-	for _, waiterRecord in waitersSnapshot do
-		local waitingThread = waiterRecord.Thread
+	if waiters ~= nil then
+		storeRecord.Waiters = nil
 
-		Scheduler.Defer(function()
-			coroutine.resume(waitingThread, true, newValue, oldValue)
-		end)
+		for _, waiterRecord in waiters do
+			local waitingThread = waiterRecord.Thread
+
+			Scheduler.Defer(function()
+				coroutine.resume(waitingThread, true, newValue, oldValue)
+			end)
+		end
 	end
 end
 

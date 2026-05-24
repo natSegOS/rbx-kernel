@@ -1,1027 +1,248 @@
-# Context API Reference
+# Context
 
-`Context` is the hierarchical dependency-injection and scoped-lifetime system for CoreAPI.
+## Purpose
 
-Place this module at:
+Context is a scoped dependency container. It gives Rule and FSM callbacks a typed, read-scoped view of the capabilities they need, valid only for the lifetime of the scope that owns them. Context is not a mutable bag — it is a principled alternative to implicit globals.
 
-```text
-ReplicatedStorage/Shared/Kernel/Context
-```
-
-`Context` exists to solve three major architectural problems:
-
-- hierarchical dependency resolution;
-- scoped resource ownership;
-- deterministic subsystem composition.
-
-A `Context` stores key→value pairs and allows child scopes to inherit values from ancestor scopes without explicitly wiring every dependency manually.
-
-This allows systems to express:
-
-> “I need access to this capability.”
-
-instead of:
-
-> “I need this exact object passed through five layers of constructors.”
-
----
-
-# Design Goals
-
-`Context` is intentionally:
-
-- hierarchical;
-- declarative;
-- immutable-by-boundary;
-- scope-oriented;
-- infrastructure-focused.
-
-The module is designed around these principles:
-
-- **Hierarchical inheritance**: child contexts automatically inherit ancestor values.
-- **Scoped ownership**: destroying a context destroys all child scopes and cleanup callbacks.
-- **Typed dependency access**: `Context.Key` enables type-safe dependency retrieval.
-- **Lazy dependency creation**: values may be created only when first requested.
-- **View-based capability restriction**: readonly views expose only specific keys.
-- **Deterministic destruction**: cleanup order and callback behavior are explicit and stable.
-- **Infrastructure composability**: systems share capabilities through context instead of direct coupling.
-
----
-
-# Importing
+## Import
 
 ```luau
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-
-local Context = require(ReplicatedStorage.Shared.Kernel.Context)
+local Context = require(path.to.Context)
 ```
 
----
+## Types
 
-# Core Mental Model
-
-A `Context` forms a tree.
-
-```text
-Root Context
-├─ Gameplay Layer
-│  ├─ Round Layer
-│  └─ Spectator View
-└─ UI Layer
-```
-
-Each child:
-
-- inherits ancestor values;
-- may provide additional values;
-- may shadow ancestor values;
-- may own cleanup logic;
-- is destroyed with its parent.
-
-Contexts are not services.
-
-Contexts are scoped capability containers.
-
----
-
-# Exported Types
-
-## `Context.ContextKey<T>`
-
+### `Context<Value>`
 ```luau
-type ContextKey<T> = opaque
+export type Context<Value> = BaseContext<Value> & {
+    ProvideLazy: <ResolvedValue>(
+        self: Context<Value>,
+        key: ContextKey<ResolvedValue> | string,
+        provider: LazyValueProvider<ResolvedValue>
+    ) -> (),
+    Layer: <LayerValues>(
+        self: Context<Value>,
+        values: LayerValues,
+        cleanupCallback: DestroyCallback?
+    ) -> BaseContext<LayerValues>,
+    View: (
+        self: Context<Value>,
+        keys: { ContextKey<unknown> | string }
+    ) -> BaseContext<unknown>,
+}
 ```
+A full context handle. Supports value provision (`Set`, `Provide`, `ProvideLazy`), child creation (`Layer`, `View`), and all read operations.
 
-An opaque typed dependency key.
-
-Keys provide:
-
-- collision-free lookup;
-- type-safe retrieval;
-- semantic identity.
-
-Prefer keys over strings whenever possible.
-
----
-
-## `Context.Context<T>`
-
-The public context handle type. Represents root contexts, layers, and readonly views. All context handles are opaque.
-
-Note: `Layer`, `View`, and `Readonly` return `Context.BaseContext<T>` at the type level — a Luau workaround for recursive generic type limitations. See the gotcha on each method for how to annotate around this.
-
----
-
-# Public Constructors
-
-# `Context.Root`
-
+### `BaseContext<Value>`
 ```luau
-Context.Root(
-    values: { [any]: any }?
-): Context.Context<any>
+export type BaseContext<Value> = {
+    Require: <ResolvedValue>(self: BaseContext<Value>, key: ContextKey<ResolvedValue> | string) -> ResolvedValue,
+    Maybe: <ResolvedValue>(self: BaseContext<Value>, key: ContextKey<ResolvedValue> | string) -> ResolvedValue?,
+    Has: (self: BaseContext<Value>, key: ContextKey<unknown> | string) -> boolean,
+    Set: <StoredValue>(self: BaseContext<Value>, key: ContextKey<StoredValue> | string, value: StoredValue) -> (),
+    Provide: (self: BaseContext<Value>, values: ContextValues) -> (),
+    Readonly: (self: BaseContext<Value>) -> BaseContext<Value>,
+    Destroy: (self: BaseContext<Value>) -> (),
+    IsDestroyed: (self: BaseContext<Value>) -> boolean,
+    OnDestroy: (self: BaseContext<Value>, callback: DestroyCallback) -> Connection.Connection,
+}
 ```
+The read-capable handle type. Returned by `Layer`, `View`, and `Readonly`. Does not expose `ProvideLazy`, `Layer`, or `View` — views and readonly handles are endpoints, not composable context factories.
 
-Creates a new root context.
-
-This is the top-most ancestor in a context tree.
-
-## Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `values` | `{ [any]: any }?` | No | Initial key→value pairs. |
-
-## Returns
-
-| Type | Description |
-|---|---|
-| `Context.Context<any>` | New root context. |
-
-## Possible Usage Errors
-
-```text
-Context.Root: values must be a table
-Context.Root: key must be a ContextKey or non-empty string
+### `ContextKey<Value>`
+```luau
+export type ContextKey<Value> = {}
 ```
+An opaque typed key. The `Value` type parameter is a phantom type used solely for type inference on `Require`, `Maybe`, `Set`, and `ProvideLazy`. Keys are created with `Context.Key` and are reference-equal.
+
+### `ContextValues`
+```luau
+export type ContextValues = { [any]: unknown }
+```
+A table of key → value pairs accepted by `Provide`, `Layer`, and `Root`. Keys must be `ContextKey` handles or non-empty strings.
+
+### `LazyValueProvider<Value>`
+```luau
+export type LazyValueProvider<Value> = (context: BaseContext<unknown>) -> Value
+```
+A factory function registered with `ProvideLazy`. Receives the requesting context handle so it can look up other values. Called at most once per key per layer; the result is cached.
+
+### `DestroyCallback`
+```luau
+export type DestroyCallback = () -> ()
+```
+A callback invoked when a context is destroyed, or when `OnDestroy` is called on an already-destroyed context.
+
+## Public API
+
+### `Context.Root<Values>(values: Values): Context<Values>`
+
+Creates a root context pre-populated with `values`. The `Values` type is preserved for inference. `values` must be a table; keys must be `ContextKey` handles or non-empty strings.
+
+**Usage errors:** `values` must be a table. Each key must be a `ContextKey` or a non-empty string.
+
+### `Context.Key<Value>(name: string): ContextKey<Value>`
+
+Creates a new typed key identified by `name`. Each call returns a distinct key even if `name` is the same string. The name is used for readable error messages only — keys are compared by reference, not by name.
+
+**Usage errors:** `name` must be a non-empty string.
+
+### `Context.IsContext(value: unknown): boolean`
+
+Returns `true` if `value` is a context handle created by this module, whether live or destroyed.
+
+## Instance API
+
+### `context:Require<ResolvedValue>(key): ResolvedValue`
+
+Resolves `key` by walking the context tree (current → parent → root). For views, `key` must be in the visible key set. For lazy providers, resolution happens here (see Lazy provider behavior below).
+
+**Usage errors:** `key` must be a `ContextKey` or non-empty string. Raises if the context is destroyed, if the key is not visible in a view, or if the key is not found anywhere in the tree. If a lazy provider fails (non-`"Throw"` policy), raises `"Context.Require: lazy provider failed for key '<name>'"`.
+
+### `context:Maybe<ResolvedValue>(key): ResolvedValue?`
+
+Like `Require` but returns `nil` instead of raising when the key is absent, not visible, or when the context is destroyed. Does resolve lazy providers if the key is found.
+
+### `context:Has(key): boolean`
+
+Returns `true` if `key` is present anywhere in the tree (including as an unresolved lazy provider). Does **not** resolve lazy providers. Returns `false` if the key is absent, not visible, or the context is destroyed. Does not raise for invalid or missing keys.
+
+### `context:Set<StoredValue>(key, value: StoredValue): ()`
+
+Stores `value` under `key` in the current layer. Overwrites any existing stored value or lazy provider for that key. Only mutates the current layer.
+
+**Usage errors:** context must be live. Context must be mutable (not a `View` or `Readonly`). `key` must be a `ContextKey` or non-empty string.
+
+### `context:Provide(values: ContextValues): ()`
+
+Stores multiple values in the current layer. Equivalent to calling `Set` for each entry. Note: Lua table literals drop `nil` values, so entries intended to store explicit `nil` presence must use `Set` instead.
+
+**Usage errors:** same as `Set`. `values` must be a table with valid keys.
+
+### `context:ProvideLazy<ResolvedValue>(key, provider: LazyValueProvider<ResolvedValue>): ()`
+
+Registers a lazy provider for `key`. The provider is called the first time `Require` or `Maybe` encounters this key in the tree. The result is cached; the provider is never called again for the same key in the same layer. Available only on `Context<Value>`, not on `BaseContext<Value>`.
+
+**Usage errors:** same as `Set`. `provider` must be a function.
+
+### `context:Layer<LayerValues>(values, cleanupCallback?): BaseContext<LayerValues>`
+
+Creates a child layer parented to the current context. The child inherits all keys from the parent tree and can override or extend them. Destroying the parent destroys the child. `cleanupCallback` is called through `ErrorHandler.Protect({ Module = "Context", Phase = "Destroy" })` when the layer is destroyed. Available only on `Context<Value>`.
+
+**Usage errors:** context must be live. `values` must have valid keys. `cleanupCallback` must be a function or `nil`.
+
+### `context:View(keys: { ContextKey<unknown> | string }): BaseContext<unknown>`
+
+Creates a read-only view exposing only the specified keys. Lookup for unlisted keys returns not-found, even if the parent has them. Mutating the view (`Set`, `Provide`) raises. Views are endpoints — they return `BaseContext`, which has no `Layer`, `View`, or `ProvideLazy`. Destroying the source context destroys the view. Available only on `Context<Value>`.
+
+**Usage errors:** context must be live. `keys` must be a sequential array of `ContextKey` handles or non-empty strings.
+
+### `context:Readonly(): BaseContext<Value>`
+
+Creates a read-only view over the full context, inheriting the same visible key set. Equivalent to `View(allCurrentlyVisibleKeys)` but without explicitly enumerating keys.
+
+**Usage errors:** context must be live.
+
+### `context:Destroy(): ()`
+
+Destroys the context. Recursively destroys all child layers and views, then runs the layer's cleanup callback (if any) and all `OnDestroy` callbacks, then releases stored values and lazy provider references. Safe to call multiple times — subsequent calls are no-ops.
+
+### `context:IsDestroyed(): boolean`
+
+Returns `true` if the context has been destroyed.
+
+### `context:OnDestroy(callback: DestroyCallback): Connection.Connection`
+
+Registers `callback` to be called when the context is destroyed. Returns a `Connection` whose disconnect removes the registration. If the context is already destroyed when `OnDestroy` is called, `callback` is scheduled via `Scheduler.Defer` and the returned connection is already disconnected. Errors route through `ErrorHandler.Protect({ Module = "Context", Phase = "OnDestroy" })`.
+
+**Usage errors:** `callback` must be a function.
+
+## Lifecycle behavior
+
+A root context lives until `Destroy` is called. Layers live until their root/parent is destroyed or until they are explicitly destroyed. Views live until their source context is destroyed or until explicitly destroyed.
+
+Destruction order within a context: child contexts first (recursively), then cleanup callback, then `OnDestroy` callbacks, then storage release.
+
+Destroying a view does not destroy its source context. Destroying a source context destroys all views derived from it.
+
+## Lookup behavior
+
+`Require` and `Maybe` walk: current layer's stored/lazy entries → parent layer → ... → root. Views first verify the key is in their visible set, then delegate to the source.
+
+`Has` uses the same walk but does not trigger lazy providers.
+
+## Lazy provider behavior
+
+- Providers are called with the **requesting** context handle (the one `Require` was called on), not the context where the provider is registered.
+- If a provider triggers a lookup for its own key (direct or indirect cycle), raises: `"Context.Require: lazy provider cycle for key '<name>'"`.
+- On success, the result is cached in the layer's stored value map (replacing the lazy provider entry). `nil` results are cached with presence — `Has` returns `true` after a successful `nil` resolve.
+- On failure: error is routed through `ErrorHandler.Protect({ Module = "Context", Phase = "LazyProvider", Name = "<keyName>" })`. If the policy is not `"Throw"`, `Require` then raises `"Context.Require: lazy provider failed for key '<name>'"`. Failed providers are **not** cached — the next `Require` will retry the provider.
+
+## Nil behavior
+
+Explicit `nil` is a valid stored value. Presence is tracked via the `StoredValueByKey` wrapper (`{ Value: unknown }`), not by whether the value is non-nil. This means:
+- `Has` returns `true` for a key whose value is `nil`.
+- `Maybe` returns `nil` both when the key is absent and when the key is present with value `nil`.
+- `Provide` with a table containing a `nil` entry will silently drop that entry (Lua table literal behavior). Use `Set` to store explicit `nil`.
+
+## Error behavior
+
+- Destroyed context: any mutating method, `Require`, `Layer`, or `View` raises.
+- Read-only context (`View`/`Readonly`): `Set`, `Provide`, `ProvideLazy` raise.
+- Invalid key: `Require`, `Set`, etc. raise.
+- View key not visible: `Require` raises. `Maybe` returns `nil`.
+
+## Scheduler behavior
+
+`OnDestroy` called on an already-destroyed context defers the callback via `Scheduler.Defer` so all `OnDestroy` callbacks experience consistent asynchronous delivery regardless of when they were registered relative to destruction.
+
+## Not implemented / intentionally omitted
+
+- Reactive state: use Store.
+- Event streams: use Signal.
+- Cancellation: use Task.Token.
+- Mode lifecycle: use FSM.
+- Security or authority: Context does not enforce access control beyond the type system.
+- Reconnect or re-parent: destroyed contexts cannot be revived.
 
 ## Example
 
 ```luau
-local gameContext = Context.Root({
-    Player = player,
+local Context = require(path.to.Context)
+
+-- Root with typed keys
+local PlayerKey: Context.ContextKey<Player> = Context.Key("Player")
+local LevelKey: Context.ContextKey<number> = Context.Key("Level")
+
+local root: Context.Context<{}> = Context.Root({
+    [PlayerKey] = player,
+    [LevelKey] = 1,
 })
-```
 
-## Example: Typed Keys
+-- Resolve a value
+local level: number = root:Require(LevelKey)
 
-```luau
-local ScoreKey = Context.Key("Score")
+-- Create a child layer with overrides
+local scoped: Context.BaseContext<{}> = root:Layer({ [LevelKey] = 99 })
 
-local gameContext = Context.Root({
-    [ScoreKey] = 100,
-})
-```
-
----
-
-# `Context.Key`
-
-```luau
-Context.Key(
-    name: string
-): Context.ContextKey<T>
-```
-
-Creates a typed opaque dependency key.
-
-## Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `name` | `string` | Yes | Human-readable key label. Must be non-empty. |
-
-## Returns
-
-| Type | Description |
-|---|---|
-| `Context.ContextKey<T>` | Typed dependency key. |
-
-## Possible Usage Errors
-
-```text
-Context.Key: name must be a non-empty string
-```
-
-## Example
-
-```luau
-local InventoryStoreKey = Context.Key("InventoryStore")
-```
-
-## Why Keys Exist
-
-String keys are vulnerable to accidental collisions.
-
-Bad:
-
-```luau
-ctx:Set("Store", playerStore)
-ctx:Set("Store", inventoryStore)
-```
-
-Typed keys solve this:
-
-```luau
-local PlayerStoreKey = Context.Key("PlayerStore")
-local InventoryStoreKey = Context.Key("InventoryStore")
-```
-
----
-
-# `Context.IsContext`
-
-```luau
-Context.IsContext(
-    value: unknown
-): boolean
-```
-
-Returns whether `value` is a context handle created by this module. This is an identity predicate — it returns `true` even for destroyed contexts if you still hold a reference to the handle.
-
-## Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `value` | `unknown` | Yes | Value to inspect. |
-
-## Returns
-
-| Type | Description |
-|---|---|
-| `boolean` | Whether the value is a context handle created by this module. |
-
-## Example
-
-```luau
-print(Context.IsContext(ctx)) -- true even after ctx:Destroy()
-```
-
-> **Gotcha:** `Context.IsContext` does not check whether the context is still operational. A destroyed context returns `true`. Use `ctx:IsDestroyed()` on the handle to check liveness after confirming identity.
-
----
-
-# Lookup APIs
-
-# `handle:Require`
-
-```luau
-context:Require(
-    key: Context.ContextKey<V> | string
-): V
-```
-
-Resolves a dependency from the current context or any ancestor.
-
-Throws if the key cannot be resolved.
-
-## Lookup Order
-
-Resolution walks upward through ancestor contexts until:
-
-- a concrete value is found;
-- a lazy provider is resolved;
-- the root is reached.
-
-## Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `key` | `Context.ContextKey<V> | string` | Yes | Dependency key. |
-
-## Returns
-
-| Type | Description |
-|---|---|
-| `V` | Resolved dependency value. |
-
-## Possible Usage Errors
-
-```text
-Context.Require: context is destroyed
-Context.Require: source context is destroyed
-Context.Require: key must be a ContextKey or non-empty string
-Context.Require: missing key 'X'
-Context.Require: key 'X' is not visible in this view
-Context.Require: lazy provider cycle for key 'X'
-Context.Require: lazy provider failed for key 'X'
-```
-
-## Example
-
-```luau
-local player = ctx:Require("Player")
-```
-
-## Example: Typed Retrieval
-
-```luau
-local StoreKey = Context.Key("Store")
-
-local store = ctx:Require(StoreKey)
-```
-
-## Lazy Resolution Behavior
-
-If the key maps to a lazy provider:
-
-1. the provider executes;
-2. the value is cached;
-3. the provider is discarded;
-4. future lookups return the cached value.
-
----
-
-# `handle:Maybe`
-
-```luau
-context:Maybe(
-    key: Context.ContextKey<V> | string
-): V?
-```
-
-Like `Require`, but returns `nil` instead of throwing when the key is missing.
-
-## Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `key` | `Context.ContextKey<V> | string` | Yes | Dependency key. |
-
-## Returns
-
-| Type | Description |
-|---|---|
-| `V?` | Resolved value or `nil`. |
-
-## Possible Usage Errors
-
-```text
-Context.Maybe: context is destroyed
-Context.Maybe: source context is destroyed
-```
-
-## Example
-
-```luau
-local optionalStore = ctx:Maybe("Store")
-
-if optionalStore ~= nil then
-    optionalStore:Flush()
-end
-```
-
----
-
-# `handle:Has`
-
-```luau
-context:Has(
-    key: Context.ContextKey<any> | string
-): boolean
-```
-
-Returns whether the key exists anywhere in the context chain.
-
-Unlike `Require`, this does not resolve lazy providers.
-
-## Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `key` | `Context.ContextKey<any> | string` | Yes | Dependency key. |
-
-## Returns
-
-| Type | Description |
-|---|---|
-| `boolean` | Whether the key exists. |
-
-## Example
-
-```luau
-if ctx:Has("Config") then
-    initialize()
-end
-```
-
----
-
-# Mutation APIs
-
-# `handle:Set`
-
-```luau
-context:Set(
-    key: Context.ContextKey<V> | string,
-    value: V
-): ()
-```
-
-Sets a value on the current context only.
-
-Does not modify ancestors.
-
-Overwrites:
-
-- existing concrete values;
-- existing lazy providers.
-
-## Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `key` | `Context.ContextKey<V> | string` | Yes | Dependency key. |
-| `value` | `V` | Yes | Value to store. |
-
-## Possible Usage Errors
-
-```text
-Context.Set: context is destroyed
-Context.Set: context is read-only
-Context.Set: key must be a ContextKey or non-empty string
-```
-
-## Example
-
-```luau
-ctx:Set("RoundState", state)
-```
-
----
-
-# `handle:Provide`
-
-```luau
-context:Provide(
-    values: { [any]: any }
-): ()
-```
-
-Bulk-provides multiple values.
-
-Validation occurs before any mutation is applied.
-
-This guarantees partial updates cannot occur.
-
-## Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `values` | `{ [any]: any }` | Yes | Key→value pairs. |
-
-## Possible Usage Errors
-
-```text
-Context.Provide: context is destroyed
-Context.Provide: context is read-only
-Context.Provide: values must be a table
-Context.Provide: key must be a ContextKey or non-empty string
-```
-
-## Example
-
-```luau
-ctx:Provide({
-    Player = player,
-    Round = round,
-})
-```
-
----
-
-# `handle:ProvideLazy`
-
-```luau
-context:ProvideLazy(
-    key: Context.ContextKey<V> | string,
-    provider: (Context.Context<any>) -> V
-): ()
-```
-
-Registers a lazy dependency provider.
-
-The provider executes only on first lookup.
-
-## Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `key` | `Context.ContextKey<V> | string` | Yes | Dependency key. |
-| `provider` | `(Context.Context<any>) -> V` | Yes | Lazy value creator. |
-
-## Possible Usage Errors
-
-```text
-Context.ProvideLazy: context is destroyed
-Context.ProvideLazy: context is read-only
-Context.ProvideLazy: key must be a ContextKey or non-empty string
-Context.ProvideLazy: provider must be a function
-```
-
-## Example
-
-```luau
-ctx:ProvideLazy("ExpensiveService", function(context)
-    return Service.new(context:Require("Config"))
+-- Lazy provider with cycle detection
+local HeavyKey: Context.ContextKey<HeavyResource> = Context.Key("HeavyResource")
+root:ProvideLazy(HeavyKey, function(ctx)
+    return HeavyResource.new(ctx:Require(PlayerKey))
 end)
-```
 
-## Lazy Provider Semantics
+-- Read-only view for callbacks
+local readOnly: Context.BaseContext<{}> = root:View({ PlayerKey })
+local p: Player = readOnly:Require(PlayerKey)
 
-Providers:
-
-- execute at most once;
-- cache results;
-- are discarded after successful resolution;
-- receive the requesting context.
-
----
-
-# Scope APIs
-
-# `handle:Layer`
-
-```luau
-context:Layer(
-    values: { [any]: any }?,
-    cleanup: (() -> ())?
-): Context.Context<any>
-```
-
-Creates a child scope inheriting all ancestor values.
-
-Layers may:
-
-- add values;
-- shadow ancestor values;
-- register cleanup behavior.
-
-## Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `values` | `{ [any]: any }?` | No | Values scoped to the child layer. |
-| `cleanup` | `(() -> ())?` | No | Cleanup callback executed during destruction. |
-
-## Returns
-
-| Type | Description |
-|---|---|
-| `Context.Context<any>` | Child layer context. |
-
-## Possible Usage Errors
-
-```text
-Context.Layer: context is destroyed
-Context.Layer: values must be a table
-Context.Layer: cleanup must be a function or nil
-```
-
-## Example
-
-```luau
-local roundContext = gameContext:Layer({
-    RoundId = 15,
-})
-```
-
-> **Gotcha — type inference:** `Layer` returns `Context.BaseContext<Values>` at the type level due to Luau's recursive generic limitations. The returned handle works fully at runtime (`Require`, `Maybe`, `Has`, `Set`, `Provide`, `Destroy`, etc.), but `ProvideLazy`, `Layer`, `View`, and `Readonly` are not type-accessible on the result without an explicit type annotation. Annotate the variable if you need to chain those operations: `local child: Context.Context<any> = ctx:Layer(...)`.
-
-## Shadowing Behavior
-
-Layers shadow ancestor values without mutating them.
-
-```luau
-parent:Set("Score", 10)
-
-local child = parent:Layer({
-    Score = 20,
-})
-
-print(parent:Require("Score")) -- 10
-print(child:Require("Score")) -- 20
-```
-
----
-
-# `handle:View`
-
-```luau
-context:View(
-    keys: { Context.ContextKey<any> | string }
-): Context.Context<any>
-```
-
-Creates a readonly restricted child view.
-
-Views expose only the specified keys.
-
-## Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `keys` | `{ Context.ContextKey<any> | string }` | Yes | Visible keys. |
-
-## Returns
-
-| Type | Description |
-|---|---|
-| `Context.Context<any>` | Readonly restricted child view. |
-
-## Possible Usage Errors
-
-```text
-Context.View: context is destroyed
-Context.View: keys must be an array
-Context.View: key must be a ContextKey or non-empty string
-```
-
-## Example
-
-```luau
-local readOnlyView = ctx:View({
-    PlayerKey,
-    ScoreKey,
-})
-```
-
-> **Gotcha — type inference:** Like `Layer`, `View` returns `Context.BaseContext<Values>` at the type level. Annotate the variable if you need to call `Layer`, `View`, or `Readonly` on the result.
-
-## Why Views Exist
-
-Views allow systems to expose capabilities selectively.
-
-A subsystem may receive:
-
-- score access;
-- config access;
-
-without receiving:
-
-- networking access;
-- admin services;
-- destructive mutation APIs.
-
-Views are capability boundaries.
-
----
-
-# `handle:Readonly`
-
-```luau
-context:Readonly(): Context.Context<any>
-```
-
-Creates a readonly view exposing all keys.
-
-## Returns
-
-| Type | Description |
-|---|---|
-| `Context.Context<any>` | Readonly child view. |
-
-## Possible Usage Errors
-
-```text
-Context.Readonly: context is destroyed
-```
-
-## Example
-
-```luau
-local readonlyContext = ctx:Readonly()
-```
-
-> **Gotcha — type inference:** Like `Layer` and `View`, `Readonly` returns `Context.BaseContext<Values>` at the type level. Annotate the variable if you need to call `Layer`, `View`, or `Readonly` on the result.
-
----
-
-# Lifecycle APIs
-
-# `handle:Destroy`
-
-```luau
-context:Destroy(): ()
-```
-
-Destroys the context and all descendants.
-
-Destruction is recursive.
-
-## Destruction Behavior
-
-Destroying a context:
-
-1. marks it destroyed;
-2. destroys all child contexts;
-3. runs cleanup callbacks;
-4. runs `OnDestroy` callbacks;
-5. disconnects destroy listeners.
-
-Errors route through `ErrorHandler`.
-
-## Idempotency
-
-Safe to call multiple times.
-
-Repeated calls do nothing.
-
-## Example
-
-```luau
-ctx:Destroy()
-```
-
-## Recursive Destruction
-
-Destroying a parent destroys:
-
-- child layers;
-- readonly views;
-- all descendants recursively.
-
----
-
-# `handle:IsDestroyed`
-
-```luau
-context:IsDestroyed(): boolean
-```
-
-Returns whether the context has been destroyed.
-
-## Returns
-
-| Type | Description |
-|---|---|
-| `boolean` | Whether destruction already occurred. |
-
-## Example
-
-```luau
-if ctx:IsDestroyed() then
-    return
-end
-```
-
----
-
-# `handle:OnDestroy`
-
-```luau
-context:OnDestroy(
-    callback: () -> ()
-): Connection.Connection
-```
-
-Registers a destruction callback.
-
-If already destroyed, the callback executes on the next `Scheduler.Defer`.
-
-## Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `callback` | `() -> ()` | Yes | Destruction callback. |
-
-## Returns
-
-| Type | Description |
-|---|---|
-| `Connection.Connection` | Disconnectable callback registration. |
-
-## Possible Usage Errors
-
-```text
-Context.OnDestroy: callback must be a function
-```
-
-## Example
-
-```luau
-local connection = ctx:OnDestroy(function()
-    cleanup()
+-- Cleanup
+local connection: Connection.Connection = root:OnDestroy(function()
+    print("context gone")
 end)
+
+root:Destroy()
+-- callback fires asynchronously (via Scheduler.Defer) on already-destroyed context
+-- or synchronously during Destroy() when registered before destruction
+
+connection:Disconnect() -- safe no-op after destroy
 ```
-
-## Deferred Already-Destroyed Behavior
-
-Callbacks registered after destruction do not run synchronously.
-
-They are deferred through `Scheduler.Defer`.
-
-This avoids reentrancy hazards during destruction flows.
-
----
-
-# Runtime Error Routing
-
-Cleanup and destruction callback failures route through `ErrorHandler`.
-
-This includes:
-
-- layer cleanup callbacks;
-- `OnDestroy` callbacks;
-- deferred destruction callbacks.
-
-This guarantees destruction behavior remains consistent with the rest of the Kernel.
-
----
-
-# Complex Behavior
-
-# Lazy Provider Cycles
-
-This is invalid:
-
-```luau
-ctx:ProvideLazy("A", function(context)
-    return context:Require("A")
-end)
-```
-
-The provider recursively requests itself.
-
-This throws immediately:
-
-```text
-Context.Require: lazy provider cycle for key 'A'
-```
-
-regardless of active error policy.
-
----
-
-# Views Are Readonly
-
-Views cannot mutate state.
-
-These throw:
-
-```luau
-view:Set(...)
-view:Provide(...)
-view:ProvideLazy(...)
-```
-
-Views intentionally separate:
-
-- observation;
-- mutation.
-
----
-
-# Views Restrict Visibility
-
-Views hide inaccessible keys completely.
-
-```luau
-local restricted = ctx:View({
-    "Score",
-})
-
-restricted:Require("Player")
-```
-
-throws:
-
-```text
-Context.Require: key 'Player' is not visible in this view
-```
-
----
-
-# Lazy Providers Are Per-Context
-
-Providers belong to the context where they are registered.
-
-Sibling layers do not share provider caches unless the provider exists on a shared ancestor.
-
----
-
-# Context Handles Are Weakly Stored
-
-Internal handle storage uses weak keys.
-
-Garbage-collected handles are treated as invalid.
-
-Hold strong references to contexts whose lifecycle must remain externally controllable.
-
----
-
-# Testing Patterns
-
-# Scoped Test Contexts
-
-```luau
-local testContext = Context.Root({
-    MockStore = store,
-})
-```
-
----
-
-# Layered Test Isolation
-
-```luau
-local isolated = sharedContext:Layer({
-    TemporaryState = {},
-})
-```
-
-Destroy the layer after the test completes.
-
----
-
-# Restricted Capability Testing
-
-```luau
-local restricted = ctx:View({
-    ScoreKey,
-})
-```
-
-Useful for validating subsystem dependency boundaries.
-
----
-
-# Best Practices
-
-# Prefer Typed Keys
-
-Good:
-
-```luau
-local InventoryStoreKey = Context.Key("InventoryStore")
-```
-
-Avoid:
-
-```luau
-"InventoryStore"
-```
-
-for infrastructure-level dependencies.
-
----
-
-# Treat Contexts As Scope Boundaries
-
-Contexts represent ownership and lifetime.
-
-They are not global service locators.
-
----
-
-# Prefer Layers Over Mutation
-
-Good:
-
-```luau
-local roundContext = gameContext:Layer({
-    RoundId = roundId,
-})
-```
-
-Avoid mutating shared parent contexts for temporary state.
-
----
-
-# Use Views For Capability Restriction
-
-Views communicate:
-
-> this subsystem may observe only these capabilities.
-
-This is stronger and clearer than convention-based discipline.
-
----
-
-# Keep Cleanup Local To Ownership
-
-The creator of a layer should usually own its cleanup.
-
-Good:
-
-```luau
-local layer = ctx:Layer(values, function()
-    cleanupResources()
-end)
-```
-
----
-
-# Summary
-
-Use `Context` whenever systems need:
-
-- scoped dependency injection;
-- hierarchical capability inheritance;
-- deterministic cleanup ownership;
-- capability restriction;
-- lazy dependency creation;
-- runtime composition without direct coupling.
-
-Use:
-
-- `Root` to create trees;
-- `Key` for typed dependencies;
-- `Require` for required dependencies;
-- `Maybe` for optional dependencies;
-- `Layer` for scoped ownership;
-- `View` for restricted readonly access;
-- `ProvideLazy` for deferred creation;
-- `Destroy` for deterministic recursive cleanup.
-
-The result is a declarative, hierarchical infrastructure system that enables large CoreAPI subsystems to compose cleanly without tight coupling.

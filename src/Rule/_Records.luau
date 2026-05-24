@@ -80,26 +80,8 @@ local ruleRecordByHandle: { [any]: RuleRecord } = setmetatable({}, {
 	__mode = "k",
 }) :: any
 
-function Records.CreateRuleHandle(ruleName: string, ruleMethods: { [any]: any }): (any, RuleRecord)
-	local ruleRecord = createRuleRecord(ruleName)
-	local ruleHandle = setmetatable({}, createRuleMetatable(ruleMethods))
 
-	ruleRecordByHandle[ruleHandle] = ruleRecord
-
-	return ruleHandle, ruleRecord
-end
-
-function Records.GetRuleRecord(ruleHandle: any): RuleRecord?
-	return ruleRecordByHandle[ruleHandle]
-end
-
-function Records.ValueIsRuleHandle(value: unknown): boolean
-	return type(value) == "table"
-		and getmetatable(value :: any) == "Rule"
-		and ruleRecordByHandle[value :: any] ~= nil
-end
-
-function createRuleRecord(ruleName: string): RuleRecord
+local function createRuleRecord(ruleName: string): RuleRecord
 	return {
 		Destroyed = false,
 		EnableCount = 0,
@@ -131,14 +113,23 @@ function createRuleRecord(ruleName: string): RuleRecord
 	} :: any
 end
 
-function createRuleMetatable(ruleMethods: { [any]: any }): { [any]: any }
-	return {
-		__metatable = "Rule",
-		__index = ruleMethods,
-		__newindex = function(_, key: string)
-			ErrorHandler.RaiseUsageError(`Rule: '{key}' is read-only`)
-		end,
-	}
+function Records.CreateRuleHandle(ruleName: string, meta: { [any]: any }): any
+	local ruleRecord = createRuleRecord(ruleName)
+	local ruleHandle = setmetatable({}, meta)
+
+	ruleRecordByHandle[ruleHandle] = ruleRecord
+
+	return ruleHandle
+end
+
+function Records.GetRuleRecord(ruleHandle: any): RuleRecord?
+	return ruleRecordByHandle[ruleHandle]
+end
+
+function Records.ValueIsRuleHandle(value: unknown): boolean
+	return type(value) == "table"
+		and getmetatable(value :: any) == "Rule"
+		and ruleRecordByHandle[value :: any] ~= nil
 end
 
 return table.freeze(Records)

@@ -1,134 +1,48 @@
-# ErrorHandler API Reference
+# ErrorHandler
 
-`ErrorHandler` is the Kernel module responsible for centralized runtime failure routing and stack-aware usage errors.
+## Purpose
 
-Place this module at:
+ErrorHandler is the centralized routing point for runtime callback failures in the kernel. It is not for invalid API usage — those raise errors directly at the call site via `RaiseUsageError`. It controls how errors that occur inside callbacks (signal listeners, store subscribers, cleanup callbacks, scheduler callbacks, guard callbacks, rule effects, FSM enter/exit/update callbacks, etc.) are surfaced: thrown, warned, swallowed, or collected.
 
-```text
-ReplicatedStorage/Shared/Kernel/ErrorHandler
-```
-
-Use `ErrorHandler` whenever Kernel code executes user-provided callbacks, observer callbacks, lifecycle callbacks, tracer callbacks, cleanup functions, or other runtime behavior that can fail independently of the caller's usage correctness.
-
-Usage errors are different. Invalid arguments, invalid handles, invalid state transitions, and illegal API calls should raise immediately through `ErrorHandler.RaiseUsageError` so the stack location points at the caller's code instead of a deeply nested helper.
-
----
-
-## Design Goals
-
-`ErrorHandler` exists to make failure semantics consistent across every Kernel module.
-
-It centralizes four responsibilities:
-
-1. **Structured runtime reports** through `ErrorInfo`.
-2. **Runtime failure policy** through `Policy`.
-3. **External observability** through a reporter callback.
-4. **Stack-aware usage errors** through `RaiseUsageError`.
-
-The module intentionally separates runtime failures from usage errors.
-
-Runtime callback failures should flow through:
+## Import
 
 ```luau
-ErrorHandler.Report(errorInfo)
-ErrorHandler.Report(errorInfo, localPolicy)
-ErrorHandler.Protect(callback, moduleName, phaseName, errorName, ...)
+local ErrorHandler = require(path.to.ErrorHandler)
 ```
 
-Usage errors should flow through:
+## Design goals
 
-```luau
-ErrorHandler.RaiseUsageError(message)
-```
+- Single policy, globally active: one call to `SetPolicy` changes behavior across all kernel modules.
+- Structured error identity: every reported error carries `Module`, `Phase`, `Name`, and `Error` fields so reporters can route, filter, and aggregate by origin.
+- Recursion safety: if the reporter itself throws, a single `warn` is emitted and the reporter is not re-entered for that call.
+- Test ergonomics: `Policy.Collect` + `TakeCollected` lets tests assert on errors without needing a reporter.
 
-Do not use `Report` for invalid API usage. Do not use `RaiseUsageError` for ordinary callback failures.
+## Relationship to other modules
 
----
+ErrorHandler is the bottom of the dependency stack — it has no kernel imports. Every other kernel module depends on it for runtime callback failure routing and for raising usage errors attributed to caller stack frames.
 
-## Exported Types
+## Types
 
 ### `Policy`
-
 ```luau
-type Policy = "Throw" | "Warn" | "Swallow" | "Collect"
+export type Policy = "Throw" | "Warn" | "Swallow" | "Collect"
 ```
-
-Determines what happens after a runtime error report is validated and observed by the reporter.
-
-| Policy | Behavior |
-|---|---|
-| `Throw` | Raises a formatted error. Best for development. |
-| `Warn` | Emits a formatted warning. Best for production systems that should continue. |
-| `Swallow` | Does nothing after reporting. Use sparingly. |
-| `Collect` | Stores a snapshot for `TakeCollected`. Best for tests. |
-
-Use the frozen enum table instead of raw strings when possible:
-
-```luau
-ErrorHandler.SetPolicy(ErrorHandler.Policy.Warn)
-```
-
----
+The active policy controls how `Report` surfaces errors. Access via `ErrorHandler.Policy.*` to preserve literal type inference.
 
 ### `PolicySet`
-
 ```luau
-type PolicySet = {
+export type PolicySet = {
     Throw: "Throw",
     Warn: "Warn",
     Swallow: "Swallow",
     Collect: "Collect",
 }
 ```
-
-The type of `ErrorHandler.Policy`.
-
----
-
-### `NoErrorSentinel`
-
-```luau
-type NoErrorSentinel = typeof(ErrorHandler.NoError)
-```
-
-A unique frozen sentinel used when a report intentionally has no captured error value.
-
-Use:
-
-```luau
-Error = ErrorHandler.NoError
-```
-
-not:
-
-```luau
-Error = nil
-```
-
-Luau tables cannot store `nil` fields. `Error = nil` removes the key, which is treated as an invalid report.
-
----
-
-### `ReportedError`
-
-```luau
-type ReportedError = unknown
-```
-
-The raw reported error value.
-
-This is `unknown` because Luau errors and protected-call failures are not guaranteed to be strings. Reporters should inspect or stringify intentionally:
-
-```luau
-local readableError = tostring(errorInfo.Error)
-```
-
----
+Literal-typed frozen enum table. Use `ErrorHandler.Policy.Throw` etc. rather than raw strings.
 
 ### `ErrorInfo`
-
 ```luau
-type ErrorInfo = {
+export type ErrorInfo = {
     Module: string,
     Phase: string,
     Name: string?,
@@ -136,496 +50,363 @@ type ErrorInfo = {
     Error: ReportedError,
 }
 ```
-
-A structured runtime failure report.
-
-| Field | Required | Purpose |
-|---|---:|---|
-| `Module` | Yes | Broad subsystem that owns the failing operation. |
-| `Phase` | Yes | Operation, lifecycle phase, or callback category. |
-| `Name` | No | Specific rule, signal, store, state, task, listener, or label. |
-| `Message` | No | Human-facing explanation used instead of `tostring(Error)` in formatted output. |
-| `Error` | Yes | Raw captured error value, or `ErrorHandler.NoError`. |
-
-Together, `Module`, `Phase`, and `Name` produce readable locations such as:
-
-```text
-Signal.Listener[PlayerJoined]
-Store.Subscriber[Inventory]
-Rule.Effect[GrantDailyReward]
-FSM.Enter[Combat]
-```
-
-`Module` should be stable and broad. `Name` should carry specific labels.
-
----
+Describes a runtime error event. `Module` and `Phase` identify where in the kernel the error originated. `Name` is an optional sub-identifier (e.g., a rule name or store name). `Message` is an optional human-readable override; if absent, `Error` is converted via `tostring`. `Error` must never be `nil` — use `ErrorHandler.NoError` when no error object exists.
 
 ### `Reporter`
-
 ```luau
-type Reporter = (errorInfo: ErrorInfo) -> ()
+export type Reporter = (errorInfo: ErrorInfo) -> ()
 ```
-
-A callback that observes every runtime error report before policy is applied.
-
-Reporters receive a snapshot. If a reporter throws, `ErrorHandler` warns directly and does not recursively call the reporter for its own failure.
-
----
+A callback invoked synchronously before every `Report` call's policy logic. Receives a snapshot copy of `ErrorInfo`; mutating it does not affect the kernel's internal state.
 
 ### `UsageErrorOptions`
-
 ```luau
-type UsageErrorOptions = {
+export type UsageErrorOptions = {
     StartingStackOffset: number?,
     IgnoredSourcePrefixes: { string }?,
 }
 ```
+Fine-tunes the stack level surfaced by `RaiseUsageError`. `StartingStackOffset` adds an additional offset to the default caller level. `IgnoredSourcePrefixes` extends the kernel-prefix-skip list with additional source prefixes to skip over.
 
-Options for `RaiseUsageError`.
-
-`StartingStackOffset` is relative to the direct caller of `ErrorHandler.RaiseUsageError`.
-
-- `nil` or `0` starts inspection at the direct caller of `RaiseUsageError`.
-- `1` starts one frame above that caller.
-- `2` starts two frames above that caller.
-
-This is intentionally not an absolute stack level. The option is caller-relative so helper modules can add one or two layers without each call site needing to know the internal stack depth of `ErrorHandler` itself.
-
-`IgnoredSourcePrefixes` extends the default ignored source prefixes. The Kernel root prefix is always ignored by default so Kernel validation helpers can point errors at user code when possible.
-
-Example:
-
+### `NoErrorSentinel`
 ```luau
-ErrorHandler.RaiseUsageError("MyLibrary.Widget: invalid widget", {
-    StartingStackOffset = 1,
-    IgnoredSourcePrefixes = {
-        "ReplicatedStorage.Shared.MyLibrary.",
-    },
-})
+export type NoErrorSentinel = typeof(ErrorHandler.NoError)
 ```
+The type of the `NoError` sentinel value. Use this type when you need to carry explicit-absence semantics in a typed field.
 
----
-
-### `ProtectedCallback<Result>`
-
+### `ReportedError`
 ```luau
-type ProtectedCallback<Result> = ((...any) -> Result) | ((...any) -> ())
+export type ReportedError = unknown
 ```
+The type of the `Error` field in `ErrorInfo`. Any non-nil value is accepted, including `ErrorHandler.NoError`.
 
-The callback shape accepted by `Protect`.
+## Public API — Constants
 
-The `() -> ()` branch exists because void-style callbacks should not be forced to explicitly return `nil` just to satisfy result inference.
+### `ErrorHandler.Policy: PolicySet`
 
----
+**Description** — The frozen enum table of policy literal singletons. Always use this table rather than raw string literals to preserve Luau's literal type inference and avoid accidental typos.
 
-## Public Constants
-
-### `ErrorHandler.Policy`
-
+**Example**
 ```luau
-ErrorHandler.Policy.Throw
-ErrorHandler.Policy.Warn
-ErrorHandler.Policy.Swallow
-ErrorHandler.Policy.Collect
-```
+-- Set the global policy to collect errors instead of throwing
+ErrorHandler.SetPolicy(ErrorHandler.Policy.Collect)
 
-Frozen enum-like table of valid policy values.
-
----
-
-### `ErrorHandler.NoError`
-
-```luau
-ErrorHandler.NoError: ErrorHandler.NoErrorSentinel
-```
-
-Explicit sentinel for reports without a captured error value.
-
----
-
-## Public Functions
-
-## `SetPolicy`
-
-```luau
-ErrorHandler.SetPolicy(policy: ErrorHandler.Policy): ()
-```
-
-Sets the global runtime error policy.
-
-### Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `policy` | `Policy` | Yes | One of `ErrorHandler.Policy.Throw`, `Warn`, `Swallow`, or `Collect`. |
-
-### Usage Errors
-
-```text
-ErrorHandler.SetPolicy: invalid policy '<value>'
-```
-
-### Example
-
-```luau
-ErrorHandler.SetPolicy(ErrorHandler.Policy.Warn)
-```
-
----
-
-## `GetPolicy`
-
-```luau
-ErrorHandler.GetPolicy(): ErrorHandler.Policy
-```
-
-Returns the active global runtime error policy.
-
----
-
-## `SetReporter`
-
-```luau
-ErrorHandler.SetReporter(reporter: ErrorHandler.Reporter?): ()
-```
-
-Installs or removes the global reporter.
-
-Pass `nil` to remove the reporter.
-
-### Usage Errors
-
-```text
-ErrorHandler.SetReporter: reporter must be a function or nil
-```
-
-### Example
-
-```luau
-ErrorHandler.SetReporter(function(errorInfo)
-    print(`{errorInfo.Module}.{errorInfo.Phase}: {tostring(errorInfo.Error)}`)
-end)
-```
-
----
-
-## `GetReporter`
-
-```luau
-ErrorHandler.GetReporter(): ErrorHandler.Reporter?
-```
-
-Returns the active reporter function, or `nil` if none is installed.
-
----
-
-## `Report`
-
-```luau
-ErrorHandler.Report(errorInfo: ErrorHandler.ErrorInfo, policy: ErrorHandler.Policy?): ()
-```
-
-Routes a structured runtime failure through the reporter and then applies a policy.
-
-If `policy` is omitted, the active global policy is used.
-
-If `policy` is provided, it applies only to this report. This is how modules such as `Rule` and `FSM` support local error policies without changing the global policy.
-
-There is no separate `ReportWithPolicy` API. The per-call policy belongs directly on `Report`.
-
-### Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `errorInfo` | `ErrorInfo` | Yes | Structured failure description. |
-| `policy` | `Policy?` | No | Optional policy override for this report only. |
-
-### Behavior
-
-`Report` performs this sequence:
-
-1. Validates and normalizes `errorInfo`.
-2. Calls the active reporter with a snapshot, if one exists.
-3. Applies the provided policy, or the active global policy when no override is provided.
-
-### Policy Behavior
-
-| Applied Policy | Result |
-|---|---|
-| `Throw` | Raises a formatted error. |
-| `Warn` | Calls `warn` with a formatted message. |
-| `Swallow` | Does nothing after reporter observation. |
-| `Collect` | Stores a snapshot retrievable by `TakeCollected`. |
-
-### Usage Errors
-
-```text
-ErrorHandler.Report: errorInfo must be a table
-ErrorHandler.Report: Module must be a string
-ErrorHandler.Report: Phase must be a string
-ErrorHandler.Report: Name must be a string or nil
-ErrorHandler.Report: Message must be a string or nil
-ErrorHandler.Report: Error must be a captured error value or ErrorHandler.NoError
-ErrorHandler.Report: invalid policy '<value>'
-```
-
-Usage errors are raised immediately and are not routed through the reporter.
-
-### Examples
-
-```luau
+-- Use in Report directly
 ErrorHandler.Report({
-    Module = "Signal",
-    Phase = "Listener",
-    Name = "PlayerJoined",
-    Error = caughtError,
-})
-```
-
-```luau
-ErrorHandler.Report({
-    Module = "Rule",
+    Module = "MyModule",
     Phase = "Effect",
-    Name = ruleName,
-    Error = caughtError,
-}, ErrorHandler.Policy.Collect)
+    Error = someError,
+}, ErrorHandler.Policy.Warn)  -- overrides the global policy for this call
 ```
 
+---
+
+### `ErrorHandler.NoError: NoErrorSentinel`
+
+**Description** — The canonical sentinel for "this report has no associated error object." Use this instead of `nil` when a callback phase must be reported but there is no captured Lua error value. `ErrorHandler.Report` rejects a `nil` `Error` field and raises immediately — always use `NoError` when there is nothing to capture.
+
+**Example**
 ```luau
+-- Reporting a phase event that has no associated error
 ErrorHandler.Report({
-    Module = "Bootstrap",
-    Phase = "Validation",
-    Message = "Optional configuration section was not provided",
+    Module = "FSM",
+    Phase = "ExitTaskIgnored",
     Error = ErrorHandler.NoError,
 })
 ```
 
 ---
 
-## `Protect`
+## Public API — Configuration
 
+### `ErrorHandler.SetPolicy(policy: Policy): ()`
+
+**Description** — Sets the active policy used by all subsequent `Report` calls where no per-call policy override is given. The default policy at module load is `"Throw"`.
+
+**Arguments**
+| Name | Type | Default | Constraints |
+|---|---|---|---|
+| `policy` | `Policy` | — | Must be one of the four `Policy` literal values. |
+
+**Returns** — Nothing.
+
+**Errors**
+- Raises immediately if `policy` is not one of the four valid literals.
+
+**Example**
 ```luau
-ErrorHandler.Protect<Result>(
-    callback: ErrorHandler.ProtectedCallback<Result>,
-    moduleName: string,
-    phaseName: string,
-    errorName: string?,
-    ...: any
-): (boolean, Result?, ErrorHandler.ReportedError?)
-```
+-- Switch to warn-on-error during development
+ErrorHandler.SetPolicy(ErrorHandler.Policy.Warn)
 
-Runs a callback through `pcall` and reports failures through `Report`.
+-- Switch to collect for test assertion
+ErrorHandler.SetPolicy(ErrorHandler.Policy.Collect)
 
-`Protect` supports variadic callback arguments, so callers do not need wrapper closures just to pass arguments.
-
-### Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `callback` | `ProtectedCallback<Result>` | Yes | Function to execute. |
-| `moduleName` | `string` | Yes | Becomes `ErrorInfo.Module` on failure. |
-| `phaseName` | `string` | Yes | Becomes `ErrorInfo.Phase` on failure. |
-| `errorName` | `string?` | No | Becomes `ErrorInfo.Name` on failure. |
-| `...` | `any` | No | Arguments forwarded to `callback`. |
-
-### Returns
-
-| Position | Type | Success | Failure when policy does not throw |
-|---:|---|---|---|
-| 1 | `boolean` | `true` | `false` |
-| 2 | `Result?` | Callback result | `nil` |
-| 3 | `ReportedError?` | `nil` | Caught error value |
-
-If the applied global policy is `Throw`, a failed callback does not return because `Report` raises.
-
-### Examples
-
-```luau
-local succeeded, result, errorValue = ErrorHandler.Protect(
-    listener,
-    "Signal",
-    "Listener",
-    "PlayerJoined",
-    player
-)
-```
-
-```luau
-local succeeded = ErrorHandler.Protect(
-    cleanupCallback,
-    "Connection",
-    "Disconnect"
-)
-```
-
-### Type Inference Notes
-
-`Protect` preserves one meaningful return value through the `Result` type parameter.
-
-For multiple results, wrap them in a table:
-
-```luau
-local succeeded, result = ErrorHandler.Protect(function()
-    return {
-        Profile = profile,
-        Session = session,
-    }
-end, "Profiles", "Load")
-```
-
----
-
-## `RaiseUsageError`
-
-```luau
-ErrorHandler.RaiseUsageError(message: string, options: ErrorHandler.UsageErrorOptions?): never
-```
-
-Raises a developer-facing usage error with stack-aware caller attribution.
-
-Use this for invalid arguments, invalid handles, invalid state, and illegal API usage.
-
-Do not use it for runtime callback failures.
-
-### Stack Attribution
-
-By default, stack inspection starts at the direct caller of `RaiseUsageError`.
-
-That means this helper:
-
-```luau
-local function raiseWidgetUsageError(message: string): never
-    return ErrorHandler.RaiseUsageError(message)
-end
-```
-
-will start at `raiseWidgetUsageError`, then skip ignored framework prefixes until it finds user code.
-
-If your helper wants to start one frame above itself, use:
-
-```luau
-return ErrorHandler.RaiseUsageError(message, {
-    StartingStackOffset = 1,
-})
-```
-
-The offset is always relative to the direct caller of `RaiseUsageError`, not relative to `error`, not relative to `ErrorHandler` internals, and not an absolute stack level.
-
-### Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `message` | `string` | Yes | Usage error message. |
-| `options` | `UsageErrorOptions?` | No | Stack attribution options. |
-
-### Usage Errors
-
-```text
-ErrorHandler.RaiseUsageError: StartingStackOffset must be a non-negative integer or nil
-ErrorHandler.RaiseUsageError: IgnoredSourcePrefixes must be an array of strings or nil
-```
-
-These indicate incorrect use of `RaiseUsageError` itself.
-
-### Example
-
-```luau
-function getRequiredRecord(handle: unknown): Record
-    local record = records[handle]
-
-    if record == nil then
-        return ErrorHandler.RaiseUsageError("Widget.DoThing: invalid widget")
-    end
-
-    return record
-end
-```
-
----
-
-## `TakeCollected`
-
-```luau
-ErrorHandler.TakeCollected(): { ErrorHandler.ErrorInfo }
-```
-
-Returns collected reports and clears the internal collection list.
-
-Use this in tests after setting policy to `Collect`.
-
----
-
-## `ClearCollected`
-
-```luau
-ErrorHandler.ClearCollected(): ()
-```
-
-Clears collected reports without returning them.
-
----
-
-## Recommended Configuration
-
-### Development
-
-```luau
+-- Restore default
 ErrorHandler.SetPolicy(ErrorHandler.Policy.Throw)
 ```
 
-### Production
+---
 
+### `ErrorHandler.GetPolicy(): Policy`
+
+**Description** — Returns the currently active global policy. Useful for temporarily overriding and restoring it.
+
+**Returns** — The active `Policy` literal string.
+
+**Errors** — None.
+
+**Example**
 ```luau
-ErrorHandler.SetPolicy(ErrorHandler.Policy.Warn)
+local previous = ErrorHandler.GetPolicy()
+ErrorHandler.SetPolicy(ErrorHandler.Policy.Swallow)
+-- ... do work that might report errors ...
+ErrorHandler.SetPolicy(previous)
 ```
 
-### Tests
+---
 
+### `ErrorHandler.SetReporter(reporter: Reporter?): ()`
+
+**Description** — Registers an optional reporter callback invoked synchronously before every `Report` call's policy logic. The reporter receives a snapshot copy of `ErrorInfo`. Pass `nil` to remove the current reporter. If the reporter itself throws, a single `warn` is emitted and the reporter is skipped for the remainder of that `Report` invocation; it is re-enabled on the next call.
+
+**Arguments**
+| Name | Type | Default | Constraints |
+|---|---|---|---|
+| `reporter` | `Reporter?` | `nil` | Must be a function or `nil`. |
+
+**Returns** — Nothing.
+
+**Errors**
+- Raises if `reporter` is a non-nil non-function value.
+
+**Example**
+```luau
+-- Log every kernel error to an analytics service
+ErrorHandler.SetReporter(function(errorInfo: ErrorHandler.ErrorInfo)
+    Analytics.track("kernel_error", {
+        module = errorInfo.Module,
+        phase = errorInfo.Phase,
+        error = tostring(errorInfo.Error),
+    })
+end)
+
+-- Remove the reporter
+ErrorHandler.SetReporter(nil)
+```
+
+---
+
+### `ErrorHandler.GetReporter(): Reporter?`
+
+**Description** — Returns the currently active reporter function, or `nil` if none has been set.
+
+**Returns** — `Reporter?`
+
+**Errors** — None.
+
+**Example**
+```luau
+local existing = ErrorHandler.GetReporter()
+if existing ~= nil then
+    print("a reporter is registered")
+end
+```
+
+---
+
+## Public API — Reporting
+
+### `ErrorHandler.Report(errorInfo: ErrorInfo, policy: Policy?): ()`
+
+**Description** — Reports a runtime error through the active policy pipeline. Fields are validated strictly before anything else. Invocation order:
+
+1. Validate all `errorInfo` fields (raises immediately for any invalid field).
+2. Call the active reporter, if any, guarded against recursion and its own failures.
+3. Apply the policy: `Throw` re-raises the error with the best available caller source; `Warn` calls `warn`; `Collect` appends a snapshot to the collection; `Swallow` discards silently.
+
+When `policy` is provided it overrides the global policy for this single call only.
+
+The formatted error string (used by `Throw` and `Warn`) is: `"<Module>.<Phase>[<Name>]: <Message or tostring(Error)>"`. The `[<Name>]` segment is omitted when `Name` is `nil`.
+
+**Arguments**
+| Name | Type | Default | Constraints |
+|---|---|---|---|
+| `errorInfo` | `ErrorInfo` | — | `Module` and `Phase` must be strings. `Name` and `Message` must be strings or `nil`. `Error` must be non-nil (use `ErrorHandler.NoError`). |
+| `policy` | `Policy?` | active global policy | Must be a valid `Policy` literal if provided. |
+
+**Returns** — Nothing (unless `policy` is `"Throw"`, in which case the call never returns).
+
+**Errors**
+- Raises immediately if any `errorInfo` field is invalid (these bypass the policy entirely).
+- Raises the formatted error message when `policy` is `"Throw"`.
+
+**Example**
+```luau
+-- Basic report (uses global policy)
+ErrorHandler.Report({
+    Module = "Rule",
+    Phase = "Effect",
+    Name = "fetchUser",
+    Error = caughtError,
+})
+
+-- Override policy for one call only
+ErrorHandler.Report({
+    Module = "Signal",
+    Phase = "Listener",
+    Error = caughtError,
+}, ErrorHandler.Policy.Warn)
+```
+
+---
+
+### `ErrorHandler.Protect<Result>(callback, moduleName, phaseName, errorName?, ...): (boolean, Result?, ReportedError?)`
+
+**Description** — Calls `callback(...)` inside a `pcall`, then routes any failure through `Report` using the active global policy. Returns `(true, result, nil)` on success or `(false, nil, error)` on failure. This is the canonical mechanism for wrapping all runtime callbacks in the kernel — it is the only approved use of `pcall` in high-level modules (constitution §4.3).
+
+**Arguments**
+| Name | Type | Default | Constraints |
+|---|---|---|---|
+| `callback` | `(...any) -> Result` | — | The function to call. |
+| `moduleName` | `string` | — | Passed as `ErrorInfo.Module`. |
+| `phaseName` | `string` | — | Passed as `ErrorInfo.Phase`. |
+| `errorName` | `string?` | `nil` | Passed as `ErrorInfo.Name`. |
+| `...` | `any` | — | Arguments forwarded to `callback`. |
+
+**Returns** — `(boolean, Result?, ReportedError?)`: `true + result + nil` on success; `false + nil + error` on failure.
+
+**Errors** — Validation errors inside `Report` itself (invalid `moduleName` or `phaseName`) propagate normally — they are API misuse, not callback failures.
+
+**Example**
+```luau
+-- Wrap a signal listener
+local succeeded, result = ErrorHandler.Protect(
+    listenerFn,
+    "Signal",
+    "Listener",
+    nil,         -- no name for this listener
+    payload      -- forwarded as the argument to listenerFn
+)
+
+if not succeeded then
+    -- error was already routed through Report; nothing else to do
+end
+
+-- Wrap a store subscriber
+ErrorHandler.Protect(subscriberFn, "Store", "Subscribe", storeName, newValue, oldValue)
+```
+
+---
+
+### `ErrorHandler.RaiseUsageError(message: string, options: UsageErrorOptions?): never`
+
+**Description** — Raises a Lua error attributed to the nearest call site outside kernel source prefixes. This is how all kernel modules implement the "usage errors raise immediately at the caller" rule (constitution §4.1). The stack level is computed by walking frames until a frame whose source does not begin with the kernel root prefix (or any `IgnoredSourcePrefixes`) is found.
+
+**Arguments**
+| Name | Type | Default | Constraints |
+|---|---|---|---|
+| `message` | `string` | — | The exact error message string. |
+| `options` | `UsageErrorOptions?` | `nil` | Optional stack-level fine-tuning. |
+
+**Returns** — Never returns (`never`).
+
+**Errors**
+- Raises `message` attributed to the first non-kernel caller on the stack.
+- Raises if `StartingStackOffset` is not a non-negative integer.
+- Raises if `IgnoredSourcePrefixes` contains a non-string element.
+
+**Example**
+```luau
+-- Inside a kernel module's argument validation
+function Signal.Connect(self: Signal<unknown>, listener: unknown): Connection
+    if typeof(listener) ~= "function" then
+        ErrorHandler.RaiseUsageError("Signal.Connect: listener must be a function")
+        -- error is attributed to whoever called Signal.Connect, not to this line
+    end
+    -- ...
+end
+```
+
+---
+
+## Public API — Collection
+
+### `ErrorHandler.TakeCollected(): { ErrorInfo }`
+
+**Description** — Returns all `ErrorInfo` snapshots accumulated under the `"Collect"` policy and atomically clears the internal list. Returns an empty array if nothing has been collected. Errors appear in insertion order. This is the primary assertion mechanism for test suites that want to verify what the kernel reports without having errors thrown.
+
+**Returns** — `{ ErrorInfo }`: a shallow-copied list of error snapshots. Mutating the returned array does not affect the module's internal state.
+
+**Errors** — None.
+
+**Example**
 ```luau
 ErrorHandler.SetPolicy(ErrorHandler.Policy.Collect)
-ErrorHandler.ClearCollected()
+
+-- Run code under test that produces errors...
+local conn = Signal.New()
+conn:Connect(function() error("oops") end)
+conn:Fire(nil)
+
+local errors = ErrorHandler.TakeCollected()
+print(#errors)           -- 1
+print(errors[1].Module)  -- "Signal"
+print(errors[1].Phase)   -- "Listener"
+
+-- Collection is now empty
+print(#ErrorHandler.TakeCollected()) -- 0
 ```
 
 ---
 
-## Gotchas
+### `ErrorHandler.ClearCollected(): ()`
 
-### `Error = nil` is invalid
+**Description** — Discards the current collected-error list without returning it. Useful when you want to start a clean collection window without consuming the previous entries.
 
-Use `ErrorHandler.NoError` when there is no captured error value.
+**Returns** — Nothing.
 
-### `Swallow` still calls the reporter
+**Errors** — None.
 
-`Swallow` suppresses policy action after reporter observation. It does not skip the reporter.
-
-### `Report(errorInfo, policy)` does not change global policy
-
-The optional policy argument applies only to that one report.
-
-### `RaiseUsageError` is for usage errors only
-
-Runtime callback failures should use `Report` or `Protect` so they respect runtime error policy.
+**Example**
+```luau
+ErrorHandler.SetPolicy(ErrorHandler.Policy.Collect)
+-- ... run some code that reports errors ...
+ErrorHandler.ClearCollected() -- discard without reading
+-- collection is now empty
+```
 
 ---
 
-## Summary
+## Lifecycle behavior
 
-`ErrorHandler` gives the Kernel one consistent runtime failure path and one consistent usage-error path.
+ErrorHandler has no lifecycle. It is stateless except for three module-level values:
 
-Use:
+- Active policy (default `"Throw"`)
+- Active reporter (default `nil`)
+- Collected-error list (default `{}`)
 
-```luau
-ErrorHandler.Protect(...)
-ErrorHandler.Report(errorInfo)
-ErrorHandler.Report(errorInfo, localPolicy)
-ErrorHandler.RaiseUsageError(message)
-```
+These reset on each require cycle (normal Luau module caching).
 
-Avoid:
+## Error behavior
 
-```luau
-pcall(callback) -- without routing failure
-warn(errorValue) -- ad-hoc runtime policy
-error(message, 2) -- fragile stack attribution
-ErrorHandler.ReportWithPolicy(...) -- removed alias
-```
+`Report` validates its arguments strictly and raises immediately for any violation, bypassing the ErrorHandler policy entirely. This prevents a broken `Report` call from entering an infinite self-reporting loop.
+
+A reporter that throws is not treated as a regular runtime error — it is silently warn-only and does not recurse through `Report`.
+
+## Nil behavior
+
+`ErrorInfo.Error` must be non-nil. Use `ErrorHandler.NoError` when there is no associated error value.
+
+`ErrorInfo.Name` and `ErrorInfo.Message` may be `nil`.
+
+`SetReporter(nil)` is valid and clears the reporter.
+
+## Recursion protection
+
+If the active reporter throws, a single `warn` is emitted. The `reporterIsCurrentlyHandlingAnError` flag prevents the reporter from being called again during its own error handling, avoiding infinite recursion. The flag is cleared after the call completes so subsequent unrelated `Report` calls invoke the reporter normally.
+
+## Not implemented / intentionally omitted
+
+- Per-module policies: there is one global policy. Modules that need per-call behavior pass an explicit `policy` argument to `Report`.
+- Structured error types: `Error` is `unknown`. The kernel does not impose a shape on the caught error value.
+- Automatic stack capture: `Error` is whatever Lua's runtime surfaces from the `pcall`. No additional stack trace is captured.
+- Async reporter: the reporter is called synchronously inside `Report`. Non-blocking delivery must be handled by the reporter itself (e.g., buffer and flush on heartbeat).

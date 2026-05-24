@@ -73,4 +73,18 @@ export type BackoffSet = {
 	Expo: "Expo",
 }
 
+export type SettledResult = {
+	Status: Status,
+	Value: unknown?,
+	Error: unknown?,
+	Reason: string?,
+}
+
+export type RetryOptions = {
+	Count: number,
+	Backoff: Backoff,
+	Base: number,
+	Jitter: number?,
+}
+
 return table.freeze({})

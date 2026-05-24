@@ -1,63 +1,59 @@
-# Signal API Reference
+# Signal
 
-`Signal` is the Kernel module for push-based reactive event streams.
+## Purpose
 
-Place this module at:
+Signal is a synchronous single-payload event stream. It supports subscriptions, one-shot listeners, async waiting, replay buffers, and a rich set of reactive operators (transform, filter, timing, combining). All other kernel modules that emit events use Signal as their event primitive.
 
-```text
-ReplicatedStorage/Shared/Kernel/Signal
-```
-
-A signal represents a stream of payloads. Producers fire writable signals. Consumers connect listeners. Operators and combinators create readable derived signals without mutating their sources.
-
-`Signal` depends on:
-
-```text
-ReplicatedStorage/Shared/Kernel/Connection
-ReplicatedStorage/Shared/Kernel/ErrorHandler
-ReplicatedStorage/Shared/Kernel/Scheduler
-```
-
-`Connection` owns listener lifecycle. `ErrorHandler` owns callback failure routing. `Scheduler` owns timing, replay delivery, and timer-backed signals.
-
----
-
-## Exported Types
-
-### `Signal.Signal<Value>`
+## Import
 
 ```luau
-type Signal<Value> = {
+local Signal = require(path.to.Signal)
+```
+
+## Types
+
+### `Signal<Value>`
+```luau
+export type Signal<Value> = ReadableSignal<Value> & {
     Fire: (self: Signal<Value>, payload: Value) -> (),
-    Connect: ..., Once: ..., Wait: ..., -- full readable interface
 }
 ```
+A writable signal. Created with `Signal.New()`.
 
-A writable signal created by `Signal.New`. Only this type should be manually fired.
-
-### `Signal.ReplayPolicy`
-
+### `ReadableSignal<Value>`
 ```luau
-type ReplayPolicy = "Count" | "Time"
+export type ReadableSignal<Value> = BaseReadableSignal<Value> & {
+    Map: ..., Scan: ..., MergeMap: ..., SwitchMap: ...,
+    TakeUntil: ..., SkipUntil: ..., SampleBy: ...,
+    BufferCount: ..., BufferTime: ...,
+}
 ```
+A signal with the full operator set. `Map`, `Scan`, `MergeMap`, `SwitchMap`, `BufferCount`, and `BufferTime` change the value generic and return `BaseReadableSignal<NewValue>`. The remaining operators preserve the `Value` generic.
 
-Use values from `Signal.ReplayPolicy.Count` and `Signal.ReplayPolicy.Time`.
-
-### `Signal.ThrottleOptions`
-
+### `BaseReadableSignal<Value>`
 ```luau
-type ThrottleOptions = {
+export type BaseReadableSignal<Value> = {
+    Connect: ..., Once: ..., Wait: ...,
+    DisconnectAll: ..., Destroy: ..., IsDestroyed: ...,
+    ReplayCount: ..., ReplayTime: ..., ClearReplay: ...,
+    Filter: ..., Take: ..., Skip: ...,
+    TakeWhile: ..., SkipWhile: ...,
+    Debounce: ..., Throttle: ..., Delay: ...,
+}
+```
+The stable base type returned by generic-changing operators like `Map`. All operators on this type preserve `Value` and return `BaseReadableSignal<Value>`. Callers working with a `BaseReadableSignal` cannot call `Fire`, `Map`, `Scan`, or the other generic-changing operators.
+
+### `ThrottleOptions`
+```luau
+export type ThrottleOptions = {
     Leading: boolean?,
     Trailing: boolean?,
 }
 ```
 
-Both default to `true` when `nil`.
-
-### `Signal.SequenceOptions`
-
+### `SequenceOptions`
 ```luau
-type SequenceOptions = {
+export type SequenceOptions = {
     MinTimeBetween: number?,
     MaxTimeBetween: number?,
     MinTotalTime: number?,
@@ -67,1059 +63,292 @@ type SequenceOptions = {
 }
 ```
 
-### `Signal.SequenceResult`
-
+### `SequenceResult`
 ```luau
-type SequenceResult = {
+export type SequenceResult = {
     Time: number,
     Completed: boolean,
 }
 ```
 
----
-
-## Constructors
-
-### `Signal.New`
-
+### `ReplayPolicy`
 ```luau
-Signal.New(): Signal.Signal<Value>
+export type ReplayPolicy = "Count" | "Time"
 ```
 
-Creates a new writable signal.
+## Public API — Constructors
 
-**Example**
+### `Signal.New<Value>(): Signal<Value>`
 
-```luau
-local damageTaken: Signal.Signal<number> = Signal.New()
+Creates a new writable signal with no listeners and no replay buffer.
 
-damageTaken:Connect(function(amount)
-    print(`Took {amount} damage`)
-end)
+### `Signal.Never<Value>(): BaseReadableSignal<Value>`
 
-damageTaken:Fire(25)
-```
+Creates a signal that can never be fired. Calling `Fire` on it raises an error. Useful as a typed no-op placeholder. Returns `BaseReadableSignal` since `Fire` is intentionally inaccessible.
 
-> **Gotcha:** Luau does not support generic type arguments at call sites. Write `local sig: Signal.Signal<number> = Signal.New()`, not `Signal.New<number>()`.
+### `Signal.After(seconds: number): BaseReadableSignal<nil>`
 
----
+Creates a signal that fires `nil` exactly once after `seconds` seconds, then self-destructs. Uses `Scheduler.Delay` internally; the timer handle is attached to the signal and cancelled on `Destroy`.
 
-### `Signal.Never`
+**Usage errors:** `seconds` must be non-negative.
 
-```luau
-Signal.Never(): Signal.BaseReadableSignal<Value>
-```
+### `Signal.Every(seconds: number): BaseReadableSignal<nil>`
 
-Creates a readable signal that never emits. Useful as a disabled event source or neutral placeholder.
+Creates a signal that fires `nil` every `seconds` seconds on a repeating interval. Uses `Scheduler.Delay` recursively; the active timer handle is cancelled on `Destroy`.
 
-**Example**
+**Usage errors:** `seconds` must be positive.
 
-```luau
-local disabled: Signal.BaseReadableSignal<number> = Signal.Never()
--- listeners connect, but nothing ever fires
-```
+### `Signal.FromRoblox<Value>(robloxSignal, mapper?): BaseReadableSignal<Value | { any }>`
 
-> **Gotcha:** `Signal.Never` is not meant to be fired. If Fire is reached dynamically it raises `"Signal.Fire: cannot fire a never signal"`. Use it only as a placeholder.
+Bridges a `RBXScriptSignal` into a kernel Signal. Without `mapper`, fires a packed array of the Roblox event arguments (`{ any }` with `.n`). With `mapper`, fires the return value of `mapper(...)`. Mapper errors route through `ErrorHandler.Protect({ Module = "Signal", Phase = "FromRoblox" })` and suppress the fire. The Roblox connection is cleaned up on `Destroy`.
 
----
+**Usage errors:** first argument must be a `RBXScriptSignal`. `mapper` must be a function or `nil`.
 
-### `Signal.After`
+### `Signal.IsSignal(value: unknown): boolean`
 
-```luau
-Signal.After(seconds: number): Signal.BaseReadableSignal<nil>
-```
+Returns `true` if `value` is a signal handle created by this module (live or destroyed).
 
-Creates a readable timer signal that fires once after `seconds` seconds, emits `nil`, then destroys itself.
+### `Signal.IsLiveSignal(value: unknown): boolean`
 
-`seconds` must be non-negative. `0` is valid and schedules via `Scheduler.Defer`.
+Returns `true` if `value` is a signal handle that has not been destroyed.
 
-**Usage Errors**
+## Public API — Combinators
 
-```text
-Signal.After: seconds must be non-negative
-```
+### `Signal.Merge<Value>(signals): BaseReadableSignal<Value>`
 
-**Example**
+Creates a signal that forwards payloads from any of the source signals. Destroying any source destroys the derived signal. `signals` must be a non-empty dense array of live signals.
 
-```luau
-Signal.After(5):Once(function()
-    print("Five seconds elapsed")
-end)
-```
+### `Signal.Zip<Value>(signals): BaseReadableSignal<{ Value }>`
 
-> **Gotcha:** After firing, the signal is destroyed. Any listeners added after firing will never receive the event.
+Creates a signal that fires a packed array once each source has contributed exactly one payload for the current "round." Slots reset after each fire. Nil payloads are preserved via `.n` field. Each source contributes at most once per round; additional fires before the round completes are discarded.
 
----
+### `Signal.Race<Value>(signals): BaseReadableSignal<Value>`
 
-### `Signal.Every`
+Creates a signal that forwards payloads from the first source to fire. After the first fire, all other sources are disconnected (the winner remains). Destroying a source before any winner destroys the derived signal.
 
-```luau
-Signal.Every(seconds: number): Signal.BaseReadableSignal<nil>
-```
+### `Signal.Sequence<Value>(signals, options?): BaseReadableSignal<SequenceResult>`
 
-Creates a readable timer signal that emits `nil` repeatedly at the given interval until destroyed.
+Creates a signal that fires a `SequenceResult` when signals fire in the exact order specified in `signals`, with optional timing constraints. The sequence accepts the first fire from any signal; subsequent steps must come from the next signal in order. Duplicate signal references in `signals` are deduplicated (the listener connects once). `MinTimeBetween`/`MaxTimeBetween` only apply between accepted steps (not before the first). `ResetOnMismatch` (default `true`) resets progress on any failed step or timing violation. `FireOnMismatch` (default `false`) fires `{ Time = elapsed, Completed = false }` on failures. `sequenceResult.Time` is the elapsed time since the first step.
 
-`seconds` must be strictly positive (greater than zero).
+## Instance API
 
-**Usage Errors**
+### `signal:Connect(listener): Connection`
 
-```text
-Signal.Every: seconds must be positive
-```
+Subscribes `listener` to be called synchronously on each `Fire`. Listeners are called in connection order. Returns a `Connection`; disconnecting removes the listener. Listener errors route through `ErrorHandler.Protect({ Module = "Signal", Phase = "Listener" })` — under non-`"Throw"` policies, subsequent listeners still run.
 
-**Example**
+**Usage errors:** `listener` must be a function. `signal` must not be destroyed.
 
-```luau
-local ticker = Signal.Every(1)
+### `signal:Once(listener): Connection`
 
-local connection = ticker:Connect(function()
-    print("tick")
-end)
+Like `Connect` but disconnects automatically before the first invocation. The disconnect happens before the listener runs, so reentrant `Fire` from within the listener does not trigger a second call.
 
--- Later, to stop:
-connection:Disconnect()
-ticker:Destroy()
-```
+**Usage errors:** same as `Connect`.
 
-> **Gotcha:** Disconnecting a listener does not stop the underlying timer. Call `:Destroy()` on the signal when you no longer need it to stop all scheduling and prevent memory leaks.
+### `signal:Fire(payload: Value): ()`
 
----
+Fires the signal synchronously. All currently connected listeners receive the payload in connection order. Reentrant `Fire` is safe — disconnected listeners take effect after the outermost fire completes. Replay buffers are updated before listeners are called.
 
-### `Signal.FromRoblox`
+**Usage errors:** signal must not be destroyed. Signal must not be a `Never` signal.
 
-```luau
-Signal.FromRoblox(
-    robloxSignal: RBXScriptSignal,
-    mapper: ((...any) -> Value)?
-): Signal.BaseReadableSignal<Value | { any }>
-```
+### `signal:Wait(): Value`
 
-Bridges a Roblox `RBXScriptSignal` into a CoreAPI signal.
+Yields the calling coroutine until the signal fires once, then returns the payload. The resume is deferred via `Scheduler.Defer` to avoid resuming mid-listener-iteration. If the signal is destroyed while waiting, raises `"Signal.Wait: signal destroyed"`.
 
-Without a mapper, the payload is `table.pack(...)`, preserving multiple arguments, nil holes, and `.n`.
+**Usage errors:** must be called from a yieldable coroutine. Signal must not be destroyed.
 
-With a mapper, the mapper receives the raw Roblox arguments and returns the emitted payload. Mapper failures route through `ErrorHandler` and the failed event is skipped.
+### `signal:DisconnectAll(): ()`
 
-**Usage Errors**
+Disconnects all current listeners. Safe on destroyed signals (no-op). Pending replay deliveries for already-connected listeners may still run after this call.
 
-```text
-Signal.FromRoblox: expected RBXScriptSignal
-Signal.FromRoblox: mapper must be a function or nil
-```
+### `signal:Destroy(): ()`
 
-**Example**
+Destroys the signal. Disconnects all listeners, resumes all waiters with an error, clears the replay buffer, cancels all attached timer handles, and runs cleanup callbacks. Derived signals connected via `connectDerivedSignal` are also destroyed. Safe to call multiple times.
 
-```luau
-local playerAdded = Signal.FromRoblox(game.Players.PlayerAdded, function(player)
-    return player
-end)
+### `signal:IsDestroyed(): boolean`
 
-playerAdded:Connect(function(player)
-    print("Player joined:", player.Name)
-end)
-```
-
-> **Gotcha:** The returned signal is readable only. Destroying it disconnects the Roblox signal bridge.
-
----
-
-## Predicates
-
-### `Signal.IsSignal`
-
-```luau
-Signal.IsSignal(value: unknown): boolean
-```
-
-Returns whether `value` is a signal handle created by this module. This is an identity predicate — it returns `true` even after the signal is destroyed.
-
-**Example**
-
-```luau
-local sig: Signal.Signal<number> = Signal.New()
-sig:Destroy()
-print(Signal.IsSignal(sig)) -- true
-```
-
-> **Gotcha:** `IsSignal` does not tell you whether the signal is still usable. Use `IsLiveSignal` to check liveness before calling APIs that require an active signal.
-
----
-
-### `Signal.IsLiveSignal`
-
-```luau
-Signal.IsLiveSignal(value: unknown): boolean
-```
-
-Returns whether `value` is a signal handle that has not yet been destroyed.
-
-**Example**
-
-```luau
-if not Signal.IsLiveSignal(source) then
-    error("source must be a live Signal")
-end
-source:Connect(listener)
-```
-
----
-
-## Instance Methods
-
-### `signal:Connect`
-
-```luau
-signal:Connect(listener: (payload: Value) -> ()): Connection.Connection
-```
-
-Connects a listener. Listeners are called synchronously during `Fire`. Each listener is protected independently through `ErrorHandler`, so one failure does not stop others.
-
-**Usage Errors**
-
-```text
-Signal.Connect: signal is destroyed
-Signal.Connect: listener must be a function
-```
-
-**Example**
-
-```luau
-local connection = sig:Connect(function(value)
-    print("received:", value)
-end)
-
--- Later:
-connection:Disconnect()
-```
-
-> **Gotcha:** The returned `Connection` is the only way to stop this specific listener. If you discard it, you cannot disconnect that listener individually.
-
----
-
-### `signal:Once`
-
-```luau
-signal:Once(listener: (payload: Value) -> ()): Connection.Connection
-```
-
-Connects a listener that disconnects itself after the first event.
-
-**Example**
-
-```luau
-sig:Once(function(value)
-    print("fired once:", value)
-end)
-```
-
-> **Gotcha:** The listener does not run if the signal is destroyed before firing. The returned connection can be used to cancel the one-time listener before it fires.
-
----
-
-### `signal:Fire`
-
-```luau
-signal:Fire(payload: Value): ()
-```
-
-Fires a writable signal synchronously. All listeners present at the time of firing run before `Fire` returns.
-
-**Example**
-
-```luau
-local onScore: Signal.Signal<number> = Signal.New()
-onScore:Fire(100)
-```
-
-> **Gotcha:** `nil` is a valid payload. Do not use `payload ~= nil` as a proxy for whether an event occurred. Use a separate boolean or a dedicated sentinel value.
-
----
-
-### `signal:Wait`
-
-```luau
-signal:Wait(): Value
-```
-
-Yields the current coroutine until the signal fires once, then returns that payload.
-
-Must be called from a yieldable coroutine. If the signal is destroyed while a coroutine is waiting, the wait raises a usage error.
-
-**Example**
-
-```luau
-local value = sig:Wait()
-print("Got:", value)
-```
-
-> **Gotcha:** If you need cancellation while waiting, use `signal:Connect` inside a `Task.Start` body and cancel the task instead. There is no way to interrupt `Wait` except by destroying the signal.
-
----
-
-### `signal:DisconnectAll`
-
-```luau
-signal:DisconnectAll(): ()
-```
-
-Disconnects all current listeners without destroying the signal. Future listeners can still be connected after this call.
-
-**Example**
-
-```luau
-sig:DisconnectAll()
-```
-
----
-
-### `signal:Destroy`
-
-```luau
-signal:Destroy(): ()
-```
-
-Destroys the signal. Destruction is idempotent.
-
-Destruction:
-1. Marks the signal destroyed.
-2. Disconnects all listeners.
-3. Resumes active waiters with a destroyed-signal error.
-4. Clears replay state.
-5. Cancels signal-owned scheduled work.
-6. Runs cleanup callbacks through `ErrorHandler`.
-
-**Example**
-
-```luau
-sig:Destroy()
-```
-
-> **Gotcha:** Destroying a source signal also destroys all derived signals created from it via operators. Hold separate references to derived signals if you need to independently control their lifetimes.
-
----
-
-### `signal:IsDestroyed`
-
-```luau
-signal:IsDestroyed(): boolean
-```
-
-Returns whether the signal has been destroyed.
-
-**Example**
-
-```luau
-if sig:IsDestroyed() then
-    return
-end
-sig:Fire(value)
-```
-
----
+Returns `true` if the signal has been destroyed.
 
 ## Replay Methods
 
-Replay is explicit. New listeners receive previous events only after a replay policy is configured.
+Replay methods configure the signal to deliver buffered past payloads to new listeners. Only one policy may be active at a time.
 
-Replay delivery is deferred through `Scheduler.Defer`, so `Connect` returns before replayed payloads are delivered.
+### `signal:ReplayCount(count: number): BaseReadableSignal<Value>`
 
-Only one replay policy may be active at a time. Attempting to set a second policy raises:
+Retains the last `count` payloads. New listeners receive them via `Scheduler.Defer` in order. Returns `self` for chaining.
 
-```text
-Signal: only one replay policy may be applied
-```
+**Usage errors:** `count` must be a positive integer. A replay policy must not already be set. Signal must not be destroyed.
 
-### `signal:ReplayCount`
+### `signal:ReplayTime(seconds: number): BaseReadableSignal<Value>`
+
+Retains payloads fired within the last `seconds` seconds. Expired entries are removed when a new listener connects or when a new payload is stored. Returns `self`.
+
+**Usage errors:** `seconds` must be positive. A replay policy must not already be set. Signal must not be destroyed.
+
+### `signal:ClearReplay(): BaseReadableSignal<Value>`
+
+Removes the active replay policy and clears the buffer. Returns `self`. Safe on destroyed signals.
+
+## Operator Methods — Transform
+
+### `signal:Map<MappedValue>(mapper): BaseReadableSignal<MappedValue>`
+
+Creates a derived signal that fires `mapper(payload)` for each source fire. Mapper errors route through ErrorHandler and suppress the derived fire. Returns `BaseReadableSignal<MappedValue>`.
+
+### `signal:Scan<Accumulator>(reducer, seed): BaseReadableSignal<Accumulator>`
+
+Creates a derived signal that maintains a running accumulator. Each fire: `accumulator = reducer(accumulator, payload)`, then fires the new accumulator. Reducer errors route through ErrorHandler and the accumulator is not updated. Returns `BaseReadableSignal<Accumulator>`.
+
+### `signal:MergeMap<InnerValue>(selector): BaseReadableSignal<InnerValue>`
+
+Creates a derived signal. For each source fire, calls `selector(payload)` to get an inner signal, then subscribes to it. All active inner subscriptions are kept (unlike SwitchMap). Returns `BaseReadableSignal<InnerValue>`.
+
+### `signal:SwitchMap<InnerValue>(selector): BaseReadableSignal<InnerValue>`
+
+Like `MergeMap` but cancels the previous inner subscription on each new source fire. Only the most recent inner signal's payloads forward.
+
+## Operator Methods — Filter
+
+### `signal:Filter(predicate): BaseReadableSignal<Value>`
+
+Forwards payloads only when `predicate(payload) == true` (exactly `true`, not just truthy). Predicate errors suppress the forwarding.
+
+### `signal:Take(count): BaseReadableSignal<Value>`
+
+Forwards at most `count` payloads, then self-destructs.
+
+### `signal:Skip(count): BaseReadableSignal<Value>`
+
+Discards the first `count` payloads, then forwards all subsequent ones.
+
+### `signal:TakeWhile(predicate): BaseReadableSignal<Value>`
+
+Forwards payloads while `predicate(payload) == true`. Destroys itself on the first non-`true` result or predicate error.
+
+### `signal:SkipWhile(predicate): BaseReadableSignal<Value>`
+
+Discards payloads while `predicate(payload) == true`. Starts forwarding after the first non-`true` result or predicate error.
+
+### `signal:TakeUntil<StopperValue>(stopper): ReadableSignal<Value>`
+
+Forwards payloads until `stopper` fires, then destroys itself. Destroying `stopper` also destroys the derived signal. `stopper` must be a live signal.
+
+### `signal:SkipUntil<StarterValue>(starter): ReadableSignal<Value>`
+
+Discards payloads until `starter` fires once. After that, forwards all payloads. `starter` must be a live signal.
+
+### `signal:SampleBy<SamplerValue>(sampler): ReadableSignal<Value>`
+
+Emits the most recent source payload each time `sampler` fires. If no payload has arrived since the last sample, nothing is emitted. Each emit clears the buffered payload. `sampler` must be a live signal. Destroying `sampler` destroys the derived signal.
+
+## Operator Methods — Timing
+
+### `signal:Debounce(seconds): BaseReadableSignal<Value>`
+
+Delays forwarding until no new payload arrives for `seconds` seconds. Cancels and reschedules on each arrival. Only the most recent payload is forwarded. Timer handle is cancelled on `Destroy`.
+
+### `signal:Throttle(seconds, options?): BaseReadableSignal<Value>`
+
+Limits forwarding to at most once per `seconds` seconds. `Leading` (default `true`): forward the first payload immediately. `Trailing` (default `true`): forward the last payload seen during the window after the window closes. Timer handle is cancelled on `Destroy`.
+
+### `signal:Delay(seconds): BaseReadableSignal<Value>`
+
+Delays each payload by `seconds` seconds. Each payload is individually timed. All pending timer handles are cancelled on `Destroy`.
+
+## Operator Methods — Buffering
+
+### `signal:BufferCount(count, step?): BaseReadableSignal<{ Value } & { n: number }>`
+
+Accumulates payloads and fires a packed array every `count` items. `step` controls how many items are removed after each fire (default `count`; set lower for sliding window). The packed array has an `.n` field for nil-awareness.
+
+### `signal:BufferTime(seconds): BaseReadableSignal<{ Value } & { n: number }>`
+
+Accumulates payloads for `seconds` seconds, then fires a packed array of all accumulated payloads. The first arrival starts the timer; subsequent arrivals within the window accumulate. Timer handle is cancelled on `Destroy`.
+
+## Lifecycle behavior
+
+Derived signals (from operators and combinators) are destroyed when their source signal is destroyed. Destroying a derived signal disconnects it from the source without destroying the source.
+
+`Destroy` cancels all Scheduler-backed timer handles attached to the signal. `attachCleanupCallback` is the mechanism by which operators register cleanup logic — if a signal is already destroyed when `attachCleanupCallback` is called, the callback is run immediately.
+
+## Error behavior
+
+- Calling `Fire` on a destroyed signal is a no-op (no error).
+- Calling `Fire` on a `Never` signal raises: `"Signal.Fire: cannot fire a never signal"`.
+- `Connect`/`Once` on a destroyed signal raises.
+- `Wait` on a destroyed signal raises.
+- `ReplayCount`/`ReplayTime` on a destroyed signal raises.
+- `ReplayCount`/`ReplayTime` when a policy is already set raises: `"Signal: only one replay policy may be applied"`.
+- Listener errors route through `ErrorHandler.Protect({ Module = "Signal", Phase = "Listener" })`. Non-`"Throw"` policies allow subsequent listeners to continue.
+- Mapper, reducer, predicate, and selector errors route through `ErrorHandler.Protect` with relevant phase names and suppress the operation without aborting the listener loop.
+
+## Scheduler behavior
+
+- `Wait` resumes via `Scheduler.Defer` to avoid resuming inside a listener iteration.
+- Replay deliveries to new listeners are deferred via `Scheduler.Defer` per entry.
+- `After`, `Every`, `Debounce`, `Throttle`, `Delay`, `BufferTime` use `Scheduler.Delay`; handles are cancelled on `Destroy`.
+
+## Nil behavior
+
+Payloads of `nil` are valid. Replay entries use a presence-aware wrapper (`{ Value: unknown }`) so `nil` payloads are preserved in the buffer. `Zip` and `BufferCount`/`BufferTime` use `.n` on packed arrays for nil preservation.
+
+## Not implemented / intentionally omitted
+
+- Hot vs. cold distinction: all signals are hot (listeners receive only payloads fired after connecting, unless replay is active).
+- Backpressure or observable-style scheduling.
+- `fromPromise` / `fromTask`: create a signal manually and fire from a task body.
+- Multiple replay policies simultaneously: only one of Count or Time may be active.
+
+## Example
 
 ```luau
-signal:ReplayCount(count: number): Signal.Signal<Value>
-```
+local Signal = require(path.to.Signal)
 
-Configures count-based replay. New listeners receive the most recent `count` fired payloads.
+-- Basic use
+local Hit: Signal.Signal<{ Damage: number }> = Signal.New()
 
-`count` must be a positive integer.
-
-Returns `self` for chaining.
-
-**Usage Errors**
-
-```text
-Signal.ReplayCount: count must be a positive integer
-Signal.ReplayCount: signal is destroyed
-Signal: only one replay policy may be applied
-```
-
-**Example**
-
-```luau
-local messages: Signal.Signal<string> = Signal.New()
-messages:ReplayCount(5)
-
-messages:Fire("Hello")
-messages:Fire("World")
-
--- New listener immediately receives "Hello" and "World" (deferred)
-messages:Connect(function(msg)
-    print(msg)
+local connection: Connection.Connection = Hit:Connect(function(payload)
+    print("damage:", payload.Damage)
 end)
-```
 
-> **Gotcha:** Replay delivery is deferred via `Scheduler.Defer`. The listener is connected synchronously and the replayed payloads arrive after the current execution cycle.
+Hit:Fire({ Damage = 10 })
+connection:Disconnect()
 
----
-
-### `signal:ReplayTime`
-
-```luau
-signal:ReplayTime(seconds: number): Signal.Signal<Value>
-```
-
-Configures time-based replay. New listeners receive all payloads fired within the past `seconds` seconds.
-
-`seconds` must be positive (greater than zero).
-
-Returns `self` for chaining.
-
-**Usage Errors**
-
-```text
-Signal.ReplayTime: seconds must be positive
-Signal.ReplayTime: signal is destroyed
-Signal: only one replay policy may be applied
-```
-
-**Example**
-
-```luau
-local events: Signal.Signal<string> = Signal.New()
-events:ReplayTime(10) -- replay events from the last 10 seconds
-```
-
-> **Gotcha:** The time window is evaluated at `Connect` time, not at `Fire` time. Expired entries are pruned when the new listener connects.
-
----
-
-### `signal:ClearReplay`
-
-```luau
-signal:ClearReplay(): Signal.Signal<Value>
-```
-
-Removes the active replay policy and clears all buffered payloads. Safe to call on a destroyed signal (no-op). Returns `self` for chaining.
-
-**Example**
-
-```luau
-messages:ClearReplay()
-```
-
----
-
-## Operator Methods
-
-Operators return derived readable signals. They do not mutate the source. When the source is destroyed, all derived signals created from it are also destroyed.
-
-Operator callback failures route through `ErrorHandler`. The failed event is skipped unless the specific operator documents stricter behavior.
-
-> **Type Inference Note:** Operators that change the payload type (`Map`, `Scan`, `MergeMap`, `SwitchMap`, `BufferCount`, `BufferTime`) return `Signal.BaseReadableSignal<NewType>` rather than `Signal.Signal<NewType>`. This is a Luau type system limitation — recursive generic types cannot change their own type parameter in a single definition. The returned signal works fully at runtime (you can `Connect`, `Wait`, `Filter`, `Throttle`, etc.), but you cannot chain another type-changing operator with type inference. The operators that preserve the payload type (`Filter`, `Take`, `Skip`, `TakeWhile`, `SkipWhile`, `Debounce`, `Throttle`, `Delay`) return the full `Signal.ReadableSignal<Value>` and do support further chaining with type inference.
-
-### `signal:Filter`
-
-```luau
-signal:Filter(predicate: (Value) -> boolean): Signal.ReadableSignal<Value>
-```
-
-Creates a derived signal that only forwards events where the predicate returns exactly `true`.
-
-**Usage Errors**
-
-```text
-Signal.Filter: predicate must be a function
-```
-
-**Example**
-
-```luau
-local positiveNumbers = numbers:Filter(function(n)
-    return n > 0
+-- Operators (Map changes the Value generic — returns BaseReadableSignal)
+local DamageNumbers: Signal.BaseReadableSignal<number> = Hit:Map(function(payload)
+    return payload.Damage
 end)
-```
 
-> **Gotcha:** The predicate must return exactly `true` to forward the event. Returning any other truthy value (a number, a string) causes the event to be dropped.
-
----
-
-### `signal:Take`
-
-```luau
-signal:Take(count: number): Signal.ReadableSignal<Value>
-```
-
-Creates a derived signal that forwards at most `count` events, then destroys itself.
-
-`count` must be a positive integer.
-
-**Usage Errors**
-
-```text
-Signal.Take: count must be a positive integer
-```
-
-**Example**
-
-```luau
-local firstThree = events:Take(3)
-firstThree:Connect(function(v)
-    print("got:", v)
+DamageNumbers:Connect(function(damage: number)
+    print("numeric damage:", damage)
 end)
-```
 
-> **Gotcha:** The derived signal destroys itself after the `count`-th event. The `count`-th event IS delivered to listeners before destruction. Listeners connected to the derived signal will stop receiving events after it destroys.
+-- Replay: new subscribers get the last 3 payloads
+local EventLog: Signal.Signal<string> = Signal.New()
+EventLog:ReplayCount(3)
 
----
+EventLog:Fire("a")
+EventLog:Fire("b")
+EventLog:Fire("c")
 
-### `signal:Skip`
-
-```luau
-signal:Skip(count: number): Signal.ReadableSignal<Value>
-```
-
-Creates a derived signal that ignores the first `count` events, then forwards all subsequent events.
-
-`count` must be a non-negative integer. `0` means no events are skipped.
-
-**Usage Errors**
-
-```text
-Signal.Skip: count must be a non-negative integer
-```
-
-**Example**
-
-```luau
-local afterFirst = events:Skip(1)
-```
-
----
-
-### `signal:TakeWhile`
-
-```luau
-signal:TakeWhile(predicate: (Value) -> boolean): Signal.ReadableSignal<Value>
-```
-
-Creates a derived signal that forwards events while the predicate returns `true`. When the predicate returns `false` (or fails), the triggering event is dropped and the derived signal is destroyed.
-
-**Usage Errors**
-
-```text
-Signal.TakeWhile: predicate must be a function
-```
-
-**Example**
-
-```luau
-local whileHealthy = health:TakeWhile(function(hp)
-    return hp > 0
+EventLog:Connect(function(entry)
+    print("replayed:", entry) -- "a", "b", "c" deferred
 end)
+
+-- Sequence
+local W: Signal.Signal<nil> = Signal.New()
+local A: Signal.Signal<nil> = Signal.New()
+local S: Signal.Signal<nil> = Signal.New()
+local D: Signal.Signal<nil> = Signal.New()
+
+local Konami: Signal.BaseReadableSignal<Signal.SequenceResult> = Signal.Sequence(
+    { W, A, S, D },
+    { MaxTimeBetween = 2 }
+)
+Konami:Connect(function(result) print("sequence done in", result.Time) end)
+
+-- Roblox bridge
+local TouchedSignal: Signal.BaseReadableSignal<BasePart> = Signal.FromRoblox(
+    part.Touched,
+    function(otherPart: BasePart) return otherPart end
+)
 ```
-
-> **Gotcha:** The event that causes the predicate to fail is NOT forwarded. The derived signal is destroyed on that event. If the predicate throws, it is treated as `false` — the derived signal is destroyed and no error is surfaced to the listener.
-
----
-
-### `signal:SkipWhile`
-
-```luau
-signal:SkipWhile(predicate: (Value) -> boolean): Signal.ReadableSignal<Value>
-```
-
-Creates a derived signal that skips events while the predicate returns `true`. Once the predicate returns `false`, that event and all subsequent events are forwarded permanently. The switch is one-way.
-
-**Usage Errors**
-
-```text
-Signal.SkipWhile: predicate must be a function
-```
-
-**Example**
-
-```luau
-local afterCombat = events:SkipWhile(function(e)
-    return e == "Combat"
-end)
-```
-
-> **Gotcha:** Unlike `TakeWhile`, the event that ends the skip phase IS forwarded. The predicate is never called again after the first false return — all subsequent events are forwarded unconditionally.
-
----
-
-### `signal:Debounce`
-
-```luau
-signal:Debounce(seconds: number): Signal.ReadableSignal<Value>
-```
-
-Creates a derived signal that fires only after `seconds` seconds of silence on the source. Each new source event resets the timer. Only the most recent payload is forwarded.
-
-`seconds` must be non-negative.
-
-**Usage Errors**
-
-```text
-Signal.Debounce: seconds must be non-negative
-```
-
-**Example**
-
-```luau
-local settledSearch = searchInput:Debounce(0.3)
-settledSearch:Connect(function(query)
-    performSearch(query)
-end)
-```
-
-> **Gotcha:** Only the last payload within the debounce window is forwarded. Intermediate payloads are discarded. If `seconds` is `0`, each event is still deferred through `Scheduler.Delay(0, ...)` — it is not delivered synchronously.
-
----
-
-### `signal:Throttle`
-
-```luau
-signal:Throttle(seconds: number, opts: Signal.ThrottleOptions?): Signal.ReadableSignal<Value>
-```
-
-Creates a derived signal that limits the firing rate to at most once per `seconds` seconds window.
-
-`seconds` must be positive (greater than zero).
-
-`opts` defaults to `{ Leading = true, Trailing = true }`.
-
-| Leading | Trailing | Behavior |
-|---|---|---|
-| `true` | `true` | First event in window fires immediately; last event in window fires at window end. |
-| `true` | `false` | Only the first event in each window fires. |
-| `false` | `true` | Only the last event in each window fires, at window end. |
-| `false` | `false` | Nothing fires. |
-
-**Usage Errors**
-
-```text
-Signal.Throttle: seconds must be positive
-Signal.Throttle: opts must be a table or nil
-Signal.Throttle: Leading must be a boolean or nil
-Signal.Throttle: Trailing must be a boolean or nil
-```
-
-**Example**
-
-```luau
-local throttledClick = clickSignal:Throttle(0.5)
-```
-
-> **Gotcha:** Only one trailing payload is buffered per window. If multiple events arrive during a window, only the most recent one fires at the window end.
-
----
-
-### `signal:Delay`
-
-```luau
-signal:Delay(seconds: number): Signal.ReadableSignal<Value>
-```
-
-Creates a derived signal that re-emits each source event after a delay of `seconds` seconds.
-
-`seconds` must be non-negative.
-
-Multiple events in-flight are tracked independently — each has its own timer.
-
-**Usage Errors**
-
-```text
-Signal.Delay: seconds must be non-negative
-```
-
-**Example**
-
-```luau
-local delayed = events:Delay(1)
-```
-
-> **Gotcha:** Unlike `Debounce`, `Delay` does not coalesce events. Every source event produces exactly one delayed emission. If the source fires 10 times rapidly, 10 delayed events are queued.
-
----
-
-### `signal:Map`
-
-```luau
-signal:Map(mapper: (Value) -> MappedValue): Signal.BaseReadableSignal<MappedValue>
-```
-
-Creates a derived signal that transforms each payload through `mapper` and emits the result.
-
-**Usage Errors**
-
-```text
-Signal.Map: mapper must be a function
-```
-
-**Example**
-
-```luau
-local names = players:Map(function(player)
-    return player.Name
-end)
-```
-
-> **Gotcha — type inference:** `Map` returns `Signal.BaseReadableSignal<MappedValue>`, not `Signal.Signal<MappedValue>`. You cannot chain another `Map`, `Scan`, `MergeMap`, or `SwitchMap` on the result with type inference. The result is fully usable at runtime (`Connect`, `Wait`, `Filter`, `Throttle`, etc.) — only type-changing operators lose type inference when chained past one level.
-
----
-
-### `signal:Scan`
-
-```luau
-signal:Scan(reducer: (Accumulator, Value) -> Accumulator, seed: Accumulator): Signal.BaseReadableSignal<Accumulator>
-```
-
-Creates a derived signal that folds each payload into a running accumulator and emits the accumulator after each fold.
-
-**Usage Errors**
-
-```text
-Signal.Scan: reducer must be a function
-```
-
-**Example**
-
-```luau
-local runningTotal = scores:Scan(function(acc, score)
-    return acc + score
-end, 0)
-```
-
-> **Gotcha — type inference:** Like `Map`, `Scan` returns `Signal.BaseReadableSignal<Accumulator>`. See `Map` for the type inference limitation. The seed value is the first accumulator; the reducer receives the current accumulator and the new payload.
-
----
-
-### `signal:MergeMap`
-
-```luau
-signal:MergeMap(selector: (Value) -> Signal.BaseReadableSignal<InnerValue>): Signal.BaseReadableSignal<InnerValue>
-```
-
-Creates a derived signal. For each source event, `selector` returns an inner signal. All inner signal subscriptions remain active concurrently — events from all active inner signals are forwarded.
-
-**Usage Errors**
-
-```text
-Signal.MergeMap: selector must be a function
-Signal.MergeMap: selector must return a Signal
-```
-
-**Example**
-
-```luau
-local allResponses = requests:MergeMap(function(request)
-    return fetchResponseSignal(request)
-end)
-```
-
-> **Gotcha — type inference:** Returns `Signal.BaseReadableSignal<InnerValue>`. See `Map` for the type inference limitation.
->
-> **Gotcha — accumulation:** All inner subscriptions accumulate. There is no capacity limit. If the source fires frequently and inner signals live long, subscriptions grow indefinitely. Use `SwitchMap` when only the most recent inner signal matters.
-
----
-
-### `signal:SwitchMap`
-
-```luau
-signal:SwitchMap(selector: (Value) -> Signal.BaseReadableSignal<InnerValue>): Signal.BaseReadableSignal<InnerValue>
-```
-
-Like `MergeMap`, but cancels the previous inner subscription before subscribing to the new inner signal.
-
-**Usage Errors**
-
-```text
-Signal.SwitchMap: selector must be a function
-Signal.SwitchMap: selector must return a Signal
-```
-
-**Example**
-
-```luau
-local latestSearchResult = searchQuery:SwitchMap(function(query)
-    return searchSignal(query)
-end)
-```
-
-> **Gotcha — type inference:** Returns `Signal.BaseReadableSignal<InnerValue>`. See `Map` for the type inference limitation.
->
-> **Gotcha — cancellation:** `SwitchMap` only stops forwarding from the old inner signal by disconnecting from it. It does not cancel in-flight async work inside the previous selector — it is not a cancellation mechanism for async operations.
-
----
-
-### `signal:TakeUntil`
-
-```luau
-signal:TakeUntil(stopper: Signal.BaseReadableSignal<any>): Signal.ReadableSignal<Value>
-```
-
-Creates a derived signal that forwards source events until `stopper` fires, then destroys itself.
-
-`stopper` must be a live signal.
-
-**Usage Errors**
-
-```text
-Signal.TakeUntil: stopper must be a live Signal
-```
-
-**Example**
-
-```luau
-local untilLogout = events:TakeUntil(playerLogout)
-```
-
-> **Gotcha:** If the stopper fires during a source event callback, the derived signal destroys on the same frame. The stopper event payload is not forwarded — only the source events up to (but not including) the stopper firing are delivered.
-
----
-
-### `signal:SkipUntil`
-
-```luau
-signal:SkipUntil(starter: Signal.BaseReadableSignal<any>): Signal.ReadableSignal<Value>
-```
-
-Creates a derived signal that ignores source events until `starter` fires, then forwards all subsequent source events permanently.
-
-`starter` must be a live signal.
-
-**Usage Errors**
-
-```text
-Signal.SkipUntil: starter must be a live Signal
-```
-
-**Example**
-
-```luau
-local afterGameStart = events:SkipUntil(gameStarted)
-```
-
-> **Gotcha:** The starter is disconnected after its first fire. The switch is permanent. Events that fired on the source before the starter fires are lost.
-
----
-
-### `signal:SampleBy`
-
-```luau
-signal:SampleBy(sampler: Signal.BaseReadableSignal<any>): Signal.ReadableSignal<Value>
-```
-
-Creates a derived signal that emits the most recent source payload whenever `sampler` fires. If no new source payload has arrived since the last sample, nothing fires.
-
-`sampler` must be a live signal.
-
-**Usage Errors**
-
-```text
-Signal.SampleBy: sampler must be a live Signal
-```
-
-**Example**
-
-```luau
-local sampledPosition = playerPosition:SampleBy(Signal.Every(0.1))
-```
-
-> **Gotcha:** Each sampler event consumes the buffered source payload. If the sampler fires twice before the source fires again, the second sampler event produces no emission. This prevents duplicate deliveries.
-
----
-
-### `signal:BufferCount`
-
-```luau
-signal:BufferCount(count: number, step: number?): Signal.BaseReadableSignal<{ Value } & { n: number }>
-```
-
-Creates a derived signal that collects source events into batches and emits a `table.pack`-style array when `count` events are collected.
-
-`count` must be a positive integer. `step` must be a positive integer if provided; defaults to `count`.
-
-When `step < count`, the window slides (overlapping batches). When `step > count`, events between windows are skipped.
-
-**Usage Errors**
-
-```text
-Signal.BufferCount: count must be a positive integer
-Signal.BufferCount: step must be a positive integer
-```
-
-**Example**
-
-```luau
-local batches = events:BufferCount(3)
-batches:Connect(function(batch)
-    print(batch[1], batch[2], batch[3]) -- batch.n == 3
-end)
-```
-
-> **Gotcha — type inference:** Returns `Signal.BaseReadableSignal<{ Value } & { n: number }>`. See `Map` for the type inference limitation.
->
-> **Gotcha — step:** The emitted array always contains `count` elements. With `step < count`, old entries remain in the buffer after emission, creating overlapping windows.
-
----
-
-### `signal:BufferTime`
-
-```luau
-signal:BufferTime(seconds: number): Signal.BaseReadableSignal<{ Value } & { n: number }>
-```
-
-Creates a derived signal that groups all source events within a `seconds`-second window into one batch array. The window starts on the first event after each flush.
-
-`seconds` must be positive (greater than zero).
-
-**Usage Errors**
-
-```text
-Signal.BufferTime: seconds must be positive
-```
-
-**Example**
-
-```luau
-local batchedUpdates = updates:BufferTime(0.1)
-batchedUpdates:Connect(function(batch)
-    applyAll(batch)
-end)
-```
-
-> **Gotcha — type inference:** Returns `Signal.BaseReadableSignal<{ Value } & { n: number }>`. See `Map` for the type inference limitation.
->
-> **Gotcha — empty windows:** If no events arrive during a window, nothing fires. The timer resets only when the next source event arrives.
-
----
-
-## Static Combinators
-
-### `Signal.Merge`
-
-```luau
-Signal.Merge(signals: { Signal.BaseReadableSignal<Value> }): Signal.BaseReadableSignal<Value>
-```
-
-Creates a readable signal that emits whenever any source emits. The payload from whichever source fired is forwarded directly.
-
-**Example**
-
-```luau
-local anyInput = Signal.Merge({ mouseClick, touchTap, keyPress })
-anyInput:Connect(function(event)
-    handleInput(event)
-end)
-```
-
-> **Gotcha:** When multiple sources fire in the same frame, each event is forwarded separately. `Merge` does not coalesce simultaneous events.
-
----
-
-### `Signal.Zip`
-
-```luau
-Signal.Zip(signals: { Signal.BaseReadableSignal<Value> }): Signal.BaseReadableSignal<{ Value }>
-```
-
-Creates a readable signal that emits one array when every source has produced one queued value. Each slot fills exactly once per cycle; once all slots are filled, the array is emitted and all slots reset.
-
-**Example**
-
-```luau
-local paired = Signal.Zip({ signalA, signalB })
-paired:Connect(function(values)
-    print(values[1], values[2])
-end)
-```
-
-> **Gotcha:** If the same signal is passed in multiple slots, a single fire from that signal fills ALL of its slots simultaneously. This is not a bug — it reflects the identity-based slot assignment.
-
----
-
-### `Signal.Race`
-
-```luau
-Signal.Race(signals: { Signal.BaseReadableSignal<Value> }): Signal.BaseReadableSignal<Value>
-```
-
-Creates a readable signal that mirrors the first source to fire. Once a winner is selected, the output becomes a permanent mirror of that source — it is not a one-shot signal.
-
-**Example**
-
-```luau
-local fastest = Signal.Race({ serverResponse, localCache })
-fastest:Connect(function(result)
-    display(result)
-end)
-```
-
-> **Gotcha:** `Race` is not one-shot. After the first source fires, the output continues to forward all events from that winning source. The non-winning sources remain subscribed but are not forwarded.
-
----
-
-### `Signal.Sequence`
-
-```luau
-Signal.Sequence(
-    signals: { Signal.BaseReadableSignal<Value> },
-    opts: Signal.SequenceOptions?
-): Signal.BaseReadableSignal<Signal.SequenceResult>
-```
-
-Creates a readable signal that detects whether the given signals fire in order within optional time constraints.
-
-`SequenceResult` fields:
-
-| Field | Type | Description |
-|---|---|---|
-| `Time` | `number` | Total elapsed time from first to last signal. |
-| `Completed` | `boolean` | `true` when the full sequence completed. |
-
-**Example**
-
-```luau
-local combo = Signal.Sequence({ upKey, upKey, downKey }, {
-    MaxTimeBetween = 0.5,
-})
-
-combo:Connect(function(result)
-    if result.Completed then
-        print("Combo done in", result.Time, "seconds")
-    end
-end)
-```
-
-> **Gotcha:** When a signal appears multiple times in the sequence array, each occurrence is tracked as a separate step. The implementation deduplicates listeners on the same signal but checks the full ordered array — the same source can satisfy multiple sequential steps.
-
----
-
-## Testing Recommendations
-
-A strong Signal test suite should cover:
-
-1. `Signal.New` creates a writable live signal.
-2. `Signal.Never` returns a readable signal that never emits.
-3. `Signal.After` fires once and destroys itself.
-4. `Signal.Every` repeats until destroyed.
-5. `Signal.IsSignal` remains `true` after destruction.
-6. `Signal.IsLiveSignal` becomes `false` after destruction.
-7. `Connect` returns a valid `Connection`; listener receives payloads.
-8. `Once` fires exactly once.
-9. `Fire` calls all connected listeners synchronously.
-10. Listener errors route through `ErrorHandler` and do not stop other listeners.
-11. `Wait` yields and returns the payload.
-12. Destroying during `Wait` raises a usage error in the waiting coroutine.
-13. Replay delivery is deferred, not synchronous.
-14. Only one replay policy may be set per signal.
-15. Each operator produces the expected filtering, transformation, or timing behavior.
-16. Source destruction tears down derived signals.

@@ -1,805 +1,285 @@
-# Scheduler API Reference
+# Scheduler
 
-`Scheduler` is the centralized asynchronous execution and timing abstraction for CoreAPI systems.
+## Purpose
 
-Place this module at:
+Scheduler is the only kernel module permitted to call Roblox scheduling primitives directly (`task.defer`, `task.delay`, `task.cancel`, `time`, `RunService.Heartbeat`). All other kernel modules that need to defer work, measure time, or hook into the frame step must go through Scheduler. This isolation allows the scheduler's behavior to be replaced wholesale for testing, simulation, and non-Roblox environments.
 
-```text
-ReplicatedStorage/Shared/Kernel/Scheduler
-```
-
-Every CoreAPI module that performs:
-
-- deferred execution;
-- delayed execution;
-- frame stepping;
-- elapsed-time measurement;
-- async cleanup;
-- deterministic scheduling;
-
-should depend on `Scheduler` instead of Roblox primitives directly.
-
-CoreAPI modules should never call:
+## Import
 
 ```luau
-task.defer
-task.delay
-task.cancel
-RunService.Heartbeat
-time
+local Scheduler = require(path.to.Scheduler)
 ```
 
-directly.
+## Design goals
 
-Instead, all scheduling flows through `Scheduler`.
+- Single choke point for all scheduling: no kernel module calls `task.*` or `time()` directly.
+- Driver injection: any field of the scheduler driver can be overridden via `SetDriver` for tests or simulation environments.
+- Captured-at-load primitives: `task.defer`, `task.delay`, `task.cancel`, and `time` are captured once at module load, preventing post-load monkey-patching from affecting kernel behavior.
+- Error isolation: scheduled callbacks are wrapped with `ErrorHandler.Protect` before delivery to the driver, so callback failures never surface from inside the driver.
 
-This guarantees:
+## Relationship to other modules
 
-- deterministic testing;
-- centralized runtime error routing;
-- virtualization support;
-- mockable time;
-- consistent async behavior;
-- implementation independence.
+Scheduler imports Connection (to wrap `OnStep` connections) and ErrorHandler (for callback failure routing and usage errors). It is one level above ErrorHandler and Connection in the dependency hierarchy. All higher-level modules — Signal, Store, Task, Rule, FSM — use Scheduler for timing and deferral.
 
----
+## Types
 
-# Design Goals
-
-`Scheduler` exists to solve four major architectural problems.
-
-## Deterministic Testing
-
-Roblox scheduling primitives depend on real runtime execution.
-
-Without abstraction:
-
-- delays depend on wall-clock time;
-- deferred execution cannot be flushed manually;
-- frame callbacks require real frame stepping;
-- tests become flaky and nondeterministic.
-
-`Scheduler` allows tests to replace the active runtime driver with a deterministic mock implementation.
-
----
-
-## Centralized Runtime Error Routing
-
-All scheduled callbacks route failures through `ErrorHandler`.
-
-This means:
-
-- async failures respect the active error policy;
-- reporters observe scheduled failures consistently;
-- runtime behavior remains predictable.
-
----
-
-## Driver Virtualization
-
-`Scheduler` separates:
-
-- scheduling intent;
-- scheduling implementation.
-
-This allows runtime behavior to be swapped without changing gameplay code.
-
-Examples:
-
-- deterministic tests;
-- replay systems;
-- instrumentation;
-- simulation environments;
-- standalone Luau runtimes.
-
----
-
-## Declarative Intent
-
-This:
-
-```luau
-Scheduler.Delay(2, callback)
-```
-
-communicates intent directly.
-
-Code does not need to know:
-
-- which runtime primitive is used;
-- whether execution is mocked;
-- whether scheduling is virtualized;
-- whether instrumentation exists.
-
----
-
-# Importing
-
-```luau
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-
-local Scheduler = require(ReplicatedStorage.Shared.Kernel.Scheduler)
-```
-
----
-
-# Exported Types
-
-## `Scheduler.ScheduledCallback`
-
-```luau
-type ScheduledCallback = () -> ()
-```
-
-A callback executed asynchronously through the scheduler.
-
-Scheduled callbacks are automatically protected through `ErrorHandler.Protect`.
-
----
-
-## `Scheduler.StepCallback`
-
-```luau
-type StepCallback = (deltaTime: number) -> ()
-```
-
-A callback executed once per frame step.
-
-| Parameter | Type | Description |
-|---|---|---|
-| `deltaTime` | `number` | Seconds elapsed since the previous frame. |
-
----
-
-## `Scheduler.ScheduledHandle`
-
-```luau
-type ScheduledHandle = unknown
-```
-
-An opaque handle representing scheduled work.
-
-Handles should only be:
-
-- stored;
-- passed into `Scheduler.Cancel`.
-
-Their internal structure is driver-defined.
-
----
-
-## `Scheduler.Driver`
-
+### `Driver`
 ```luau
 export type Driver = {
-    Defer: ((Scheduler.ScheduledCallback) -> Scheduler.ScheduledHandle?)?,
-    Delay: ((number, Scheduler.ScheduledCallback) -> Scheduler.ScheduledHandle?)?,
-    Cancel: ((Scheduler.ScheduledHandle?) -> ())?,
+    Defer: ((callback: ScheduledCallback) -> ScheduledHandle?)?,
+    Delay: ((delaySeconds: number, callback: ScheduledCallback) -> ScheduledHandle?)?,
+    Cancel: ((scheduledHandle: ScheduledHandle?) -> ())?,
     Now: (() -> number)?,
-    OnStep: ((Scheduler.StepCallback) -> Connection.Connection)?,
+    OnStep: (((deltaTimeSeconds: number) -> ()) -> Connection.Connection)?,
 }
 ```
+A partial driver override. Any field left `nil` keeps the default Roblox implementation. Only the fields you provide are replaced; the rest fall back to defaults.
 
-A partial scheduler backend implementation.
-
-Missing fields fall back to the default Roblox-backed driver.
-
----
-
-# Public Functions
-
-# `Scheduler.Defer`
-
+### `ScheduledCallback`
 ```luau
-Scheduler.Defer(
-    callback: Scheduler.ScheduledCallback
-): Scheduler.ScheduledHandle?
+export type ScheduledCallback = () -> ()
 ```
+A zero-argument callback passed to `Defer` or `Delay`.
 
-Schedules a callback to execute after the current execution cycle.
-
-Under the default driver, this maps to:
-
+### `StepCallback`
 ```luau
-task.defer
+export type StepCallback = (deltaTimeSeconds: number) -> ()
 ```
+A callback invoked every frame with the delta time in seconds.
 
-## Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `callback` | `Scheduler.ScheduledCallback` | Yes | Callback to execute asynchronously. |
-
-## Returns
-
-| Type | Description |
-|---|---|
-| `Scheduler.ScheduledHandle?` | Optional opaque cancellation handle. |
-
-## Runtime Error Behavior
-
-If the callback throws:
-
-1. the failure is captured;
-2. the failure routes through `ErrorHandler`;
-3. the active policy is applied.
-
-The error does not propagate from the original `Defer` call site.
-
-## Possible Usage Errors
-
-```text
-Scheduler.Defer: callback must be a function
-```
-
-## Example
-
+### `ScheduledHandle`
 ```luau
-Scheduler.Defer(function()
-    print("Runs later")
+export type ScheduledHandle = unknown
+```
+An opaque value returned by `Defer` and `Delay` that can be passed to `Cancel`. Its concrete shape is determined by the active driver; do not inspect or store assumptions about it.
+
+## Public API
+
+### `Scheduler.Defer(callback: ScheduledCallback): ScheduledHandle?`
+
+**Description** — Schedules `callback` to run asynchronously at the next opportunity (equivalent to `task.defer` in the default driver). The callback is wrapped with `ErrorHandler.Protect` before delivery, so failures inside it are routed through ErrorHandler rather than propagating from the driver. The driver itself is also called through `ErrorHandler.Protect`; if it throws, `nil` is returned.
+
+**Arguments**
+| Name | Type | Default | Constraints |
+|---|---|---|---|
+| `callback` | `ScheduledCallback` | — | Must be a function. |
+
+**Returns** — A `ScheduledHandle?` that can be passed to `Scheduler.Cancel`, or `nil` if the driver failed.
+
+**Errors**
+- Raises `"Scheduler.Defer: callback must be a function"` if `callback` is not a function.
+
+**Example**
+```luau
+-- Schedule work for the next frame
+local handle = Scheduler.Defer(function()
+    print("runs next frame")
 end)
-```
 
----
-
-# `Scheduler.Delay`
-
-```luau
-Scheduler.Delay(
-    seconds: number,
-    callback: Scheduler.ScheduledCallback
-): Scheduler.ScheduledHandle?
-```
-
-Schedules a callback to execute after a delay.
-
-Under the default driver, this maps to:
-
-```luau
-task.delay
-```
-
-## Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `seconds` | `number` | Yes | Delay duration in seconds. Must be non-negative. |
-| `callback` | `Scheduler.ScheduledCallback` | Yes | Callback executed after the delay. |
-
-## Returns
-
-| Type | Description |
-|---|---|
-| `Scheduler.ScheduledHandle?` | Optional opaque cancellation handle. |
-
-## Possible Usage Errors
-
-```text
-Scheduler.Delay: seconds must be non-negative
-Scheduler.Delay: callback must be a function
-```
-
-## Example
-
-```luau
-local timeoutHandle = Scheduler.Delay(5, function()
-    print("Timed out")
-end)
-```
-
-## Example: Debounce Pattern
-
-```luau
-local pendingSaveHandle = nil
-
-local function scheduleSave()
-    Scheduler.Cancel(pendingSaveHandle)
-
-    pendingSaveHandle = Scheduler.Delay(5, function()
-        saveProfile()
-    end)
-end
-```
-
----
-
-# `Scheduler.Cancel`
-
-```luau
-Scheduler.Cancel(
-    handle: Scheduler.ScheduledHandle?
-): ()
-```
-
-Cancels scheduled work.
-
-Cancellation is intentionally forgiving.
-
-## Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `handle` | `Scheduler.ScheduledHandle?` | No | Previously returned handle. |
-
-## Behavior
-
-Safe to call with:
-
-- `nil`;
-- expired handles;
-- already-fired handles;
-- already-cancelled handles.
-
-## Example
-
-```luau
-local handle = Scheduler.Delay(10, cleanup)
-
+-- Optionally cancel before it fires
 Scheduler.Cancel(handle)
 ```
 
 ---
 
-# `Scheduler.Now`
+### `Scheduler.Delay(delaySeconds: number, callback: ScheduledCallback): ScheduledHandle?`
 
+**Description** — Schedules `callback` to run after at least `delaySeconds` seconds. `Delay(0, fn)` is still asynchronous — it never runs synchronously. The callback is wrapped with `ErrorHandler.Protect`. If the driver throws, `nil` is returned.
+
+**Arguments**
+| Name | Type | Default | Constraints |
+|---|---|---|---|
+| `delaySeconds` | `number` | — | Must be a non-negative number (`>= 0`). |
+| `callback` | `ScheduledCallback` | — | Must be a function. |
+
+**Returns** — A `ScheduledHandle?` that can be cancelled, or `nil` if the driver failed.
+
+**Errors**
+- Raises `"Scheduler.Delay: delaySeconds must be non-negative"` if `delaySeconds` is negative.
+- Raises `"Scheduler.Delay: callback must be a function"` if `callback` is not a function.
+
+**Example**
 ```luau
-Scheduler.Now(): number
-```
+-- Fire after 3 seconds
+local handle = Scheduler.Delay(3, function()
+    print("3 seconds later")
+end)
 
-Returns the current elapsed time from the active driver.
+-- Cancel before it fires
+Scheduler.Cancel(handle)
 
-Under the default Roblox driver, this maps to:
-
-```luau
-time()
-```
-
-## Returns
-
-| Type | Description |
-|---|---|
-| `number` | Current elapsed runtime in seconds. |
-
-## Possible Usage Errors
-
-```text
-Scheduler.Now: driver returned non-number
-```
-
-## Driver Failure Behavior
-
-If the active driver throws:
-
-- the failure routes through `ErrorHandler`;
-- `Scheduler.Now()` returns `0` when policy allows execution to continue.
-
-## Example
-
-```luau
-local startedAt = Scheduler.Now()
-
-performWork()
-
-local elapsed = Scheduler.Now() - startedAt
+-- Delay(0, fn) is still async
+Scheduler.Delay(0, function()
+    print("deferred, not immediate")
+end)
+print("this prints first")
 ```
 
 ---
 
-# `Scheduler.OnStep`
+### `Scheduler.Cancel(scheduledHandle: ScheduledHandle?): ()`
 
+**Description** — Cancels a previously scheduled callback. `Cancel(nil)` is a no-op. Cancelling an already-fired or already-cancelled handle is safe — the default `task.cancel` is idempotent. The driver's cancel implementation is called through `ErrorHandler.Protect`.
+
+**Arguments**
+| Name | Type | Default | Constraints |
+|---|---|---|---|
+| `scheduledHandle` | `ScheduledHandle?` | — | May be `nil` (no-op). |
+
+**Returns** — Nothing.
+
+**Errors** — None (usage-error-free path; driver errors route through ErrorHandler).
+
+**Example**
 ```luau
-Scheduler.OnStep(
-    callback: Scheduler.StepCallback
-): Connection.Connection
-```
-
-Subscribes to frame-step execution.
-
-Under the default Roblox driver, this maps to:
-
-```luau
-RunService.Heartbeat
-```
-
-## Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `callback` | `Scheduler.StepCallback` | Yes | Function executed once per frame. |
-
-## Returns
-
-| Type | Description |
-|---|---|
-| `Connection.Connection` | Disconnectable frame subscription. |
-
-## Possible Usage Errors
-
-```text
-Scheduler.OnStep: callback must be a function
-Scheduler.OnStep: no step driver available
-Scheduler.OnStep: driver must return Connection
-```
-
-## Example
-
-```luau
-local connection = Scheduler.OnStep(function(deltaTime)
-    print(deltaTime)
+local handle = Scheduler.Delay(10, function()
+    print("never runs")
 end)
 
-connection:Disconnect()
-```
-
-## Example: Fixed-Step Simulation
-
-```luau
-local accumulatedTime = 0
-
-Scheduler.OnStep(function(deltaTime)
-    accumulatedTime += deltaTime
-
-    while accumulatedTime >= FIXED_STEP do
-        accumulatedTime -= FIXED_STEP
-        simulate(FIXED_STEP)
-    end
-end)
+Scheduler.Cancel(handle)  -- cancels the scheduled callback
+Scheduler.Cancel(handle)  -- safe to cancel again; no-op
+Scheduler.Cancel(nil)     -- also a no-op
 ```
 
 ---
 
-# `Scheduler.SetDriver`
+### `Scheduler.Now(): number`
 
+**Description** — Returns the current time in seconds as reported by the active driver (equivalent to `time()` in the default driver). This is the mandatory time source for all kernel modules that need a timestamp — signal replay windows, rule cooldown/debounce/throttle, FSM transition frames, task retry diagnostics. Do not call `time()` directly outside of Scheduler.
+
+**Returns** — The current time in seconds as a `number`.
+
+**Errors**
+- Raises `"Scheduler.Now: driver returned non-number"` if the active driver's `Now` returns a non-number value.
+
+**Example**
 ```luau
-Scheduler.SetDriver(
-    driver: Scheduler.Driver
-): ()
+local startTime = Scheduler.Now()
+
+-- ... do work ...
+
+local elapsed = Scheduler.Now() - startTime
+print("elapsed:", elapsed)
 ```
 
-Installs a custom scheduler backend.
+---
 
-Every field is optional.
+### `Scheduler.OnStep(callback: StepCallback): Connection.Connection`
 
-Missing fields fall back to Roblox defaults.
+**Description** — Registers `callback` to run each frame with the frame delta time in seconds (backed by `RunService.Heartbeat` in the default driver). Returns a Connection; disconnecting it removes the registration. The callback is wrapped with `ErrorHandler.Protect`. Raises if no step driver is available (e.g., in a headless test environment without a custom driver that provides `OnStep`).
 
-## Parameters
+**Arguments**
+| Name | Type | Default | Constraints |
+|---|---|---|---|
+| `callback` | `StepCallback` | — | Must be a function that accepts a `number` (delta time). |
 
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `driver` | `Scheduler.Driver` | Yes | Partial scheduler implementation. |
+**Returns** — A `Connection.Connection`. Disconnect it to stop receiving frame callbacks.
 
-## Possible Usage Errors
+**Errors**
+- Raises `"Scheduler.OnStep: callback must be a function"` if `callback` is not a function.
+- Raises `"Scheduler.OnStep: no step driver available"` if the active driver has no `OnStep` field.
+- Raises `"Scheduler.OnStep: step driver failed before returning a Connection"` if the driver throws.
+- Raises `"Scheduler.OnStep: driver must return Connection"` if the driver returns a non-Connection value.
 
-```text
-Scheduler.SetDriver: driver must be a table
-Scheduler.SetDriver: <field> must be a function or nil
+**Example**
+```luau
+local Connection = require(path.to.Connection)
+local Scheduler = require(path.to.Scheduler)
+
+local stepConn = Scheduler.OnStep(function(dt: number)
+    -- Called every frame
+    updatePhysics(dt)
+end)
+
+-- Stop the update loop
+stepConn:Disconnect()
 ```
 
-## Example: Partial Override
+---
 
+### `Scheduler.SetDriver(driver: Driver): ()`
+
+**Description** — Replaces the active driver with a partial override. Only fields that are non-nil in `driver` replace their counterparts; omitted fields keep the current default implementation. Pre-existing scheduled callbacks are not migrated or cancelled — they remain scheduled under the driver that was active when they were created. Primarily used in tests and simulation environments where real-time scheduling is undesirable.
+
+**Arguments**
+| Name | Type | Default | Constraints |
+|---|---|---|---|
+| `driver` | `Driver` | — | Must be a table. Each present field must be a function. |
+
+**Returns** — Nothing.
+
+**Errors**
+- Raises `"Scheduler.SetDriver: driver must be a table"` if `driver` is not a table.
+- Raises `"Scheduler.SetDriver: <field> must be a function or nil"` for any field that is non-nil and not a function.
+
+**Example**
 ```luau
+-- Synchronous driver for unit tests
+Scheduler.SetDriver({
+    Defer = function(callback)
+        callback() -- run immediately instead of deferring
+        return nil
+    end,
+    Now = function()
+        return 0 -- fixed time source
+    end,
+})
+
+-- Only override Now (other fields keep defaults)
 Scheduler.SetDriver({
     Now = function()
-        return fakeTime
-    end,
-})
-```
-
-## Example: Deterministic Driver
-
-```luau
-local queuedCallbacks = {}
-local currentTime = 0
-
-Scheduler.SetDriver({
-    Defer = function(callback)
-        table.insert(queuedCallbacks, callback)
-    end,
-
-    Delay = function(_seconds, callback)
-        table.insert(queuedCallbacks, callback)
-    end,
-
-    Cancel = function(_handle)
-    end,
-
-    Now = function()
-        return currentTime
+        return simulatedTime
     end,
 })
 ```
 
 ---
 
-# `Scheduler.ResetDriver`
+### `Scheduler.ResetDriver(): ()`
 
-```luau
-Scheduler.ResetDriver(): ()
-```
+**Description** — Restores the active driver to the default Roblox implementation (`task.defer`, `task.delay`, `task.cancel`, `time`, `RunService.Heartbeat`). Does not cancel or migrate any callbacks that were scheduled under a custom driver.
 
-Restores the default Roblox-backed scheduler implementation.
+**Returns** — Nothing.
 
-## Default Driver Mapping
+**Errors** — None.
 
-| Scheduler API | Roblox Primitive |
-|---|---|
-| `Scheduler.Defer` | `task.defer` |
-| `Scheduler.Delay` | `task.delay` |
-| `Scheduler.Cancel` | `task.cancel` |
-| `Scheduler.Now` | `time()` |
-| `Scheduler.OnStep` | `RunService.Heartbeat` |
-
-## Example
-
-```luau
-Scheduler.ResetDriver()
-```
-
----
-
-# Runtime Error Routing
-
-All runtime callback failures route through `ErrorHandler`.
-
-This applies to:
-
-- deferred callbacks;
-- delayed callbacks;
-- step callbacks;
-- driver failures.
-
-Example:
-
-```luau
-ErrorHandler.SetPolicy(ErrorHandler.Policy.Warn)
-
-Scheduler.Defer(function()
-    error("Deferred failure")
-end)
-```
-
-Under `Warn`, execution continues after the warning.
-
-Under `Throw`, the report raises.
-
----
-
-# Driver Behavior in Complex Cases
-
-## Partial Drivers Inherit Missing Behavior
-
-Drivers are behaviorally merged.
-
-This:
-
+**Example**
 ```luau
 Scheduler.SetDriver({
-    Now = customNow,
-})
-```
-
-only replaces `Now`.
-
-All other behavior remains unchanged.
-
----
-
-## `OnStep` May Not Exist Outside Roblox
-
-Standalone Luau runtimes may not provide frame stepping.
-
-In those environments:
-
-```text
-Scheduler.OnStep: no step driver available
-```
-
-is raised unless a custom step driver is installed.
-
----
-
-## Callback Failures Are Asynchronous
-
-This does NOT catch delayed callback failures:
-
-```luau
-pcall(function()
-    Scheduler.Delay(1, function()
-        error("Failure")
-    end)
-end)
-```
-
-because the callback executes later.
-
-The failure routes through `ErrorHandler`, not through the original scheduling stack.
-
----
-
-# Testing With a Deterministic Driver
-
-Install a custom driver to control scheduling in tests. The driver collects queued callbacks and advances time manually.
-
-## Example: Deferred Execution Testing
-
-```luau
-local queuedCallbacks: { () -> () } = {}
-
-Scheduler.SetDriver({
-    Defer = function(callback)
-        table.insert(queuedCallbacks, callback)
-    end,
+    Now = function() return 0 end,
 })
 
-local fired = false
+-- ... run tests ...
 
-Scheduler.Defer(function()
-    fired = true
-end)
-
--- Flush manually
-for _, cb in queuedCallbacks do
-    cb()
-end
-table.clear(queuedCallbacks)
-
-assert(fired == true)
-
-Scheduler.ResetDriver()
-```
-
-## Example: Delay Testing
-
-```luau
-local currentTime = 0
-local scheduledCallbacks: { { At: number, Fn: () -> () } } = {}
-
-Scheduler.SetDriver({
-    Now = function() return currentTime end,
-    Delay = function(seconds, callback)
-        table.insert(scheduledCallbacks, { At = currentTime + seconds, Fn = callback })
-    end,
-    Defer = function(callback)
-        table.insert(scheduledCallbacks, { At = currentTime, Fn = callback })
-    end,
-    Cancel = function() end,
-})
-
-local fired = false
-
-Scheduler.Delay(3, function()
-    fired = true
-end)
-
--- Advance time by 2 seconds
-currentTime = 2
-for i = #scheduledCallbacks, 1, -1 do
-    if scheduledCallbacks[i].At <= currentTime then
-        scheduledCallbacks[i].Fn()
-        table.remove(scheduledCallbacks, i)
-    end
-end
-
-assert(fired == false)
-
--- Advance to 3 seconds
-currentTime = 3
-for i = #scheduledCallbacks, 1, -1 do
-    if scheduledCallbacks[i].At <= currentTime then
-        scheduledCallbacks[i].Fn()
-        table.remove(scheduledCallbacks, i)
-    end
-end
-
-assert(fired == true)
-
-Scheduler.ResetDriver()
+Scheduler.ResetDriver() -- back to normal
 ```
 
 ---
 
-# Gotchas
+## Default driver
 
-## Never Use Roblox Scheduling Primitives Directly
+The default driver is created once at module load and captures `task.defer`, `task.delay`, `task.cancel`, and `time` at that exact moment. This prevents monkey-patching of `task.*` or `time` after module load from affecting kernel behavior.
 
-Bad:
+`RunService.Heartbeat` is accessed at load via `game:GetService("RunService")`. If `RunService` is unavailable (e.g., in headless test environments), the `OnStep` field of the default driver is `nil` — calling `Scheduler.OnStep` without a custom driver that provides `OnStep` raises an error.
 
-```luau
-task.defer(callback)
-```
+## Scheduler behavior
 
-Good:
+All callbacks passed to `Defer` and `Delay` are wrapped with `ErrorHandler.Protect` before being handed to the driver. The driver sees only the wrapped callback; errors inside the user callback are therefore routed through ErrorHandler rather than surfacing from the driver.
 
-```luau
-Scheduler.Defer(callback)
-```
+The driver itself is also called through `ErrorHandler.Protect`. If the driver's `Defer` or `Delay` throws, `nil` is returned instead of a handle. If `Now` throws, `0` is returned as a fallback.
 
-Direct primitive usage bypasses:
+## Error behavior
 
-- deterministic testing;
-- virtualization;
-- centralized error handling;
-- instrumentation.
+- `Defer`/`Delay`/`OnStep` with a non-function callback raise immediately at the call site.
+- `Delay` with a negative `delaySeconds` raises immediately.
+- `Now` with a driver that returns a non-number raises immediately.
+- `OnStep` when no step driver is available raises: `"Scheduler.OnStep: no step driver available"`.
+- `OnStep` when the driver fails to return a valid Connection raises an appropriate message.
+- `SetDriver` with a non-table or non-function fields raises immediately.
 
----
+## Not implemented / intentionally omitted
 
-## Scheduled Failures Are Not Synchronous
-
-Errors inside scheduled callbacks happen later.
-
-They do not propagate from the original scheduling call.
-
-Observe failures through `ErrorHandler`.
-
----
-
-## Drivers Are Global State
-
-Installing a custom driver affects the entire runtime.
-
-Tests should restore the previous driver after completion.
-
----
-
-# Best Practices
-
-## Treat Scheduler As Infrastructure
-
-Gameplay systems should express scheduling intent only.
-
-They should not know:
-
-- whether execution is mocked;
-- whether scheduling is virtualized;
-- whether instrumentation exists.
-
----
-
-## Prefer `OnStep` Over Direct Heartbeat Access
-
-Good:
-
-```luau
-Scheduler.OnStep(update)
-```
-
-Avoid:
-
-```luau
-RunService.Heartbeat:Connect(update)
-```
-
----
-
-## Prefer Cancellation-Safe Cleanup
-
-Good:
-
-```luau
-Scheduler.Cancel(activeTimeout)
-activeTimeout = nil
-```
-
----
-
-# Summary
-
-Use `Scheduler` whenever code interacts with:
-
-- deferred execution;
-- delayed execution;
-- frame stepping;
-- elapsed time;
-- deterministic scheduling.
-
-Use:
-
-- `Defer` for next-cycle execution;
-- `Delay` for timed execution;
-- `Cancel` for cleanup-safe cancellation;
-- `Now` for elapsed runtime time;
-- `OnStep` for frame updates;
-- `SetDriver` for virtualization and testing;
-- `ResetDriver` to restore Roblox defaults.
-
-The result is a centralized, deterministic, virtualizable scheduling layer with consistent runtime error behavior across the entire CoreAPI kernel.
+- `RunService.RenderStepped` / `RunService.Stepped`: only `Heartbeat` is exposed. Other step events can be surfaced through a custom `OnStep` driver.
+- Priority queues or scheduling order guarantees beyond what the driver provides.
+- Migration of pre-existing scheduled callbacks when `SetDriver` is called.
+- Cancellation of callbacks scheduled before `SetDriver` was called.

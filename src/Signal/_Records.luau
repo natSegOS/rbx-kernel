@@ -8,8 +8,9 @@ local Types = require(script.Parent._Types)
 local Records = {}
 
 type ListenerEntry = Types.ListenerEntry
+type WaiterEntry = Types.WaiterEntry
+type ReplayEntry = Types.ReplayEntry
 type SignalRecord = Types.SignalRecord
-type SignalMethods = Types.SignalMethods
 
 
 local signalRecordsByHandle: { [any]: SignalRecord } =
@@ -48,54 +49,110 @@ function Records.valueIsLiveSignalHandle(value: unknown): boolean
 	return signalRecord ~= nil and not signalRecord.Destroyed
 end
 
-function Records.createSignalHandle(signalMethods: SignalMethods, isNeverSignal: boolean): any
-	local signalHandle = setmetatable({}, {
-		__index = function(_self: any, key: string): unknown
-			return signalMethods[key]
-		end,
-
-		__newindex = function(_self: any, key: string, _value: unknown): ()
-			ErrorHandler.RaiseUsageError(`Signal: '{tostring(key)}' is read-only`)
-		end,
-
-		__metatable = "Signal",
-	})
+function Records.createSignalHandle(meta: { [string]: any }, isNeverSignal: boolean): any
+	local signalHandle = setmetatable({}, meta)
 
 	signalRecordsByHandle[signalHandle] = {
 		Destroyed = false,
 		IsNever = isNeverSignal,
 
-		Listeners = {},
+		Listeners = nil,
 		FireDepth = 0,
-		Waiters = {},
+		Waiters = nil,
 
 		ReplayPolicy = nil,
 		ReplayCountLimit = 0,
 		ReplayTimeWindow = 0,
-		ReplayBuffer = {},
+		ReplayBuffer = nil,
 
-		CleanupCallbacks = {},
-		TimerHandles = {},
+		CleanupCallbacks = nil,
+		TimerHandles = nil,
 	}
 
 	return signalHandle
 end
 
 
+-- ── Lazy-append helpers ───────────────────────────────────────────────────────
+
+function Records.appendToListeners(signalRecord: SignalRecord, entry: ListenerEntry): ()
+	local listeners = signalRecord.Listeners
+
+	if listeners == nil then
+		listeners = {}
+		signalRecord.Listeners = listeners
+	end
+
+	table.insert(listeners, entry)
+end
+
+function Records.appendToWaiters(signalRecord: SignalRecord, entry: WaiterEntry): ()
+	local waiters = signalRecord.Waiters
+
+	if waiters == nil then
+		waiters = {}
+		signalRecord.Waiters = waiters
+	end
+
+	table.insert(waiters, entry)
+end
+
+function Records.appendToReplayBuffer(signalRecord: SignalRecord, entry: ReplayEntry): ()
+	local buffer = signalRecord.ReplayBuffer
+
+	if buffer == nil then
+		buffer = {}
+		signalRecord.ReplayBuffer = buffer
+	end
+
+	table.insert(buffer, entry)
+end
+
+function Records.appendToCleanupCallbacks(signalRecord: SignalRecord, callback: () -> ()): ()
+	local callbacks = signalRecord.CleanupCallbacks
+
+	if callbacks == nil then
+		callbacks = {}
+		signalRecord.CleanupCallbacks = callbacks
+	end
+
+	table.insert(callbacks, callback)
+end
+
+function Records.appendToTimerHandles(signalRecord: SignalRecord, handle: unknown): ()
+	local handles = signalRecord.TimerHandles
+
+	if handles == nil then
+		handles = {}
+		signalRecord.TimerHandles = handles
+	end
+
+	table.insert(handles, handle)
+end
+
+
+-- ── Core operations ───────────────────────────────────────────────────────────
+
 function Records.compactDisconnectedListenersWhenSafe(signalRecord: SignalRecord): ()
 	if signalRecord.FireDepth > 0 then
 		return
 	end
 
+	local listeners = signalRecord.Listeners
+
+	if listeners == nil then
+		return
+	end
+
 	local connectedListeners: { ListenerEntry } = {}
 
-	for _, listenerEntry in signalRecord.Listeners do
+	for _, listenerEntry in listeners do
 		if listenerEntry.Connected then
 			table.insert(connectedListeners, listenerEntry)
 		end
 	end
 
-	signalRecord.Listeners = connectedListeners
+	signalRecord.Listeners = if #connectedListeners > 0 then connectedListeners else nil
 end
 
 function Records.createConnectionForListener(signalRecord: SignalRecord, listenerEntry: ListenerEntry): Connection.Connection
@@ -113,7 +170,7 @@ function Records.attachCleanupCallback(signalHandle: any, cleanupCallback: () ->
 		return
 	end
 
-	table.insert(signalRecord.CleanupCallbacks, cleanupCallback)
+	Records.appendToCleanupCallbacks(signalRecord, cleanupCallback)
 end
 
 function Records.attachTimerHandle(signalHandle: any, timerHandle: unknown): ()
@@ -124,15 +181,21 @@ function Records.attachTimerHandle(signalHandle: any, timerHandle: unknown): ()
 		return
 	end
 
-	table.insert(signalRecord.TimerHandles, timerHandle)
+	Records.appendToTimerHandles(signalRecord, timerHandle)
 end
 
 function Records.clearTimerHandles(signalRecord: SignalRecord): ()
-	for _, timerHandle in signalRecord.TimerHandles do
+	local handles = signalRecord.TimerHandles
+
+	if handles == nil then
+		return
+	end
+
+	for _, timerHandle in handles do
 		Scheduler.Cancel(timerHandle)
 	end
 
-	table.clear(signalRecord.TimerHandles)
+	signalRecord.TimerHandles = nil
 end
 
 
@@ -145,15 +208,15 @@ function Records.connectDerivedSignal(sourceSignal: any, derivedSignal: any, lis
 		Fn = listener,
 	}
 
-	table.insert(sourceRecord.Listeners, listenerEntry)
+	Records.appendToListeners(sourceRecord, listenerEntry)
 
-	table.insert(sourceRecord.CleanupCallbacks, function()
+	Records.appendToCleanupCallbacks(sourceRecord, function()
 		if not derivedRecord.Destroyed then
 			derivedSignal:Destroy()
 		end
 	end)
 
-	table.insert(derivedRecord.CleanupCallbacks, function()
+	Records.appendToCleanupCallbacks(derivedRecord, function()
 		listenerEntry.Connected = false
 		Records.compactDisconnectedListenersWhenSafe(sourceRecord)
 	end)

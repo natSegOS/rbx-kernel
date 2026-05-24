@@ -7,32 +7,15 @@ local Types = require(script.Parent._Types)
 
 type StoreKind = Types.StoreKind
 type StoreRecord = Types.StoreRecord
+type SubscriberRecord = Types.SubscriberRecord
+type WaiterRecord = Types.WaiterRecord
 
 local storeRecordsByHandle: { [any]: StoreRecord } = setmetatable({}, { __mode = "k" }) :: any
 local namedStoresByName: { [string]: any } = {}
-local instanceMethodsByName: { [string]: any } = {}
-
-local storeHandleMetatable = {
-	__index = function(_storeHandle: any, key: string): any
-		return instanceMethodsByName[key]
-	end,
-
-	__newindex = function(_storeHandle: any, key: string, _value: any): ()
-		ErrorHandler.RaiseUsageError(`Store: '{tostring(key)}' is read-only`)
-	end,
-
-	__metatable = "Store",
-}
 
 
-function Records.UseInstanceMethods(instanceMethods: { [string]: any }): ()
-	for methodName, method in instanceMethods do
-		instanceMethodsByName[methodName] = method
-	end
-end
-
-function Records.CreateStoreHandle(storeKind: StoreKind): any
-	local storeHandle = setmetatable({}, storeHandleMetatable)
+function Records.CreateStoreHandle(storeKind: StoreKind, storeMeta: { [string]: any }): any
+	local storeHandle = setmetatable({}, storeMeta)
 
 	storeRecordsByHandle[storeHandle] = {
 		Destroyed = false,
@@ -40,14 +23,14 @@ function Records.CreateStoreHandle(storeKind: StoreKind): any
 		Value = nil,
 		Dirty = false,
 		DirtyOldValue = nil,
-		Subscribers = {},
-		Waiters = {},
+		Subscribers = nil,
+		Waiters = nil,
 		ChangedSignal = nil,
 		Name = nil,
 		Equals = nil,
 		Compute = nil,
-		Dependencies = {},
-		DerivedConsumers = {},
+		Dependencies = nil,
+		DerivedConsumers = nil,
 	}
 
 	return storeHandle
@@ -89,6 +72,43 @@ function Records.NameIsAlreadyRegistered(name: string): boolean
 	return namedStoresByName[name] ~= nil
 end
 
+
+-- ── Lazy-append helpers ───────────────────────────────────────────────────────
+
+function Records.AppendToSubscribers(storeRecord: StoreRecord, entry: SubscriberRecord): ()
+	local subscribers = storeRecord.Subscribers
+
+	if subscribers == nil then
+		subscribers = {}
+		storeRecord.Subscribers = subscribers
+	end
+
+	table.insert(subscribers, entry)
+end
+
+function Records.AppendToWaiters(storeRecord: StoreRecord, entry: WaiterRecord): ()
+	local waiters = storeRecord.Waiters
+
+	if waiters == nil then
+		waiters = {}
+		storeRecord.Waiters = waiters
+	end
+
+	table.insert(waiters, entry)
+end
+
+function Records.AppendToDerivedConsumers(storeRecord: StoreRecord, consumerHandle: any): ()
+	local consumers = storeRecord.DerivedConsumers
+
+	if consumers == nil then
+		consumers = {}
+		storeRecord.DerivedConsumers = consumers
+	end
+
+	table.insert(consumers, consumerHandle)
+end
+
+
 function Records.DetachDerivedConsumerFromDependency(dependencyStoreHandle: any, consumerStoreHandle: any): ()
 	local dependencyRecord = Records.GetStoreRecord(dependencyStoreHandle)
 
@@ -96,13 +116,18 @@ function Records.DetachDerivedConsumerFromDependency(dependencyStoreHandle: any,
 		return
 	end
 
-	for index, derivedConsumer in dependencyRecord.DerivedConsumers do
+	local consumers = dependencyRecord.DerivedConsumers
+
+	if consumers == nil then
+		return
+	end
+
+	for index, derivedConsumer in consumers do
 		if derivedConsumer == consumerStoreHandle then
-			table.remove(dependencyRecord.DerivedConsumers, index)
+			table.remove(consumers, index)
 			return
 		end
 	end
 end
 
 return Records
-

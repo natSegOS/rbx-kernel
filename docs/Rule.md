@@ -1,449 +1,348 @@
-# Rule API Reference
+# Rule
 
-`Rule` is the Kernel module for declarative effect orchestration.
+## Purpose
 
-Place this module at:
+Rule is a reactive effect runner. It binds an effect function to a signal, applies admission gates (guard, debounce, throttle, cooldown, concurrency), and manages the effect's lifecycle (tasks, disposers, retry, once-mode). FSM uses Rule to attach mode-local behavior to signals.
 
-```text
-ReplicatedStorage/Shared/Kernel/Rule
-```
-
-A rule connects a readable signal to an effect and controls when that effect is admitted, scheduled, retried, cancelled, queued, or skipped.
-
-Use `Rule` when callback execution needs policy instead of ad-hoc event handling.
-
----
-
-## Design Goals
-
-`Rule` exists to make side-effect execution explicit.
-
-It centralizes:
-
-- signal admission;
-- guard evaluation;
-- concurrency policy;
-- queue overflow behavior;
-- cooldown, debounce, and throttle windows;
-- retry behavior;
-- task cancellation;
-- cleanup disposers;
-- metrics;
-- tracing;
-- local runtime error policy.
-
-Runtime effect failures route through `ErrorHandler.Report(errorInfo, policy?)`.
-
-Usage errors raise immediately through `ErrorHandler.RaiseUsageError`.
-
----
-
-## Exported Types
-
-## `Concurrency`
+## Import
 
 ```luau
-type Concurrency = "Exhaust" | "Merge" | "Concat" | "Switch"
+local Rule = require(path.to.Rule)
 ```
 
-| Value | Meaning |
-|---|---|
-| `Exhaust` | Ignore new payloads while an effect is in flight. |
-| `Merge` | Run multiple effects concurrently up to `Capacity`. |
-| `Concat` | Queue payloads and process them sequentially. |
-| `Switch` | Cancel in-flight tasks before admitting the new payload. |
+## Types
 
-Use values from:
-
+### `Rule<ContextValue, Payload>`
 ```luau
-Rule.Concurrency.Exhaust
-Rule.Concurrency.Merge
-Rule.Concurrency.Concat
-Rule.Concurrency.Switch
+export type Rule<ContextValue, Payload> = {
+    On: ..., When: ..., Run: ..., Policy: ..., WithContext: ...,
+    Enable: ..., Disable: ..., Destroy: ...,
+    IsEnabled: ..., IsDestroyed: ..., Name: ...,
+    Metrics: ..., ResetMetrics: ...,
+}
+```
+An opaque rule handle. Configuration methods (`On`, `When`, `Run`, `Policy`, `WithContext`) are chainable and only valid before the rule is enabled for the first time.
+
+### `Policy`
+```luau
+export type Policy = {
+    Concurrency: Concurrency,    -- default "Exhaust"
+    Capacity: number,            -- default math.huge
+    Overflow: Overflow,          -- default "Drop"
+    Cooldown: number?,           -- default nil
+    Debounce: number?,           -- default nil
+    Throttle: number?,           -- default nil
+    Leading: boolean,            -- default true
+    Trailing: boolean,           -- default true
+    Schedule: Schedule,          -- default "Deferred"
+    RecheckGuardBeforeRun: boolean,         -- default false
+    CancelTasksWhenGuardFalse: boolean,     -- default false
+    Once: boolean,               -- default false
+    ErrorPolicy: ErrorHandler.Policy?,      -- default nil
+    Retry: RetryOptions?,        -- default nil
+    Trace: boolean,              -- default false
+    Tag: string?,                -- default nil
+}
 ```
 
----
+### `PartialPolicy`
+Same fields as `Policy` but all optional. `rule:Policy(partial)` merges `partial` on top of the defaults.
 
-## `Overflow`
-
+### `Concurrency`
 ```luau
-type Overflow = "Drop" | "Latest" | "Fifo"
+export type Concurrency = "Exhaust" | "Merge" | "Concat" | "Switch"
 ```
 
-Controls what happens when `Concat` capacity is full.
-
-| Value | Meaning |
-|---|---|
-| `Drop` | Skip the incoming payload. |
-| `Latest` | Replace the newest queued payload. |
-| `Fifo` | Remove the oldest queued payload and enqueue the new one. |
-
----
-
-## `Schedule`
-
+### `Overflow`
 ```luau
-type Schedule = "Immediate" | "Deferred"
+export type Overflow = "Drop" | "Latest" | "Fifo"
+```
+Only applicable when `Concurrency = "Concat"`.
+
+### `Schedule`
+```luau
+export type Schedule = "Immediate" | "Deferred"
 ```
 
-Controls whether admitted effects run immediately or through `Scheduler.Defer`.
-
----
-
-## `RuleFrame`
-
+### `Guard<ContextValue, Payload>`
 ```luau
-type RuleFrame = {
+export type Guard<ContextValue, Payload> =
+    Store.ReadableStore<boolean>
+    | ((context: ContextValue, payload: Payload, frame: RuleFrame) -> boolean)
+```
+Either a store (polled at fire time) or a function (called at fire time). Must return exactly `true` to admit the payload.
+
+### `Effect<ContextValue, Payload>`
+```luau
+export type Effect<ContextValue, Payload> =
+    (context: ContextValue, payload: Payload, frame: RuleFrame) -> EffectResult
+```
+The effect function. Return value:
+- `nil` — synchronous effect, no cleanup.
+- `() -> ()` — synchronous effect that returns a disposer; called on the next successful effect run or on `Disable`.
+- `Task<unknown>` — async effect; the task is tracked until settlement.
+
+### `RuleFrame`
+```luau
+export type RuleFrame = {
     RuleName: string,
     Now: () -> number,
     Token: Task.Token?,
 }
 ```
+Passed to both guards and effects. `Token` is non-nil only when the effect is run inside `Retry`.
 
-Per-run context passed to guard and effect callbacks.
+### `RetryOptions`
+Alias for `Task.RetryOptions`. See Task documentation.
 
----
-
-## `Guard<ContextValue, Payload>`
-
+### `Metrics`
 ```luau
-type Guard<ContextValue, Payload> =
-    Store.ReadableStore<boolean>
-    | ((context: ContextValue, payload: Payload, frame: RuleFrame) -> boolean)
+export type Metrics = {
+    Runs: number,
+    Skipped: number,
+    Errors: number,
+    AvgMs: number,
+    CollectedErrors: { unknown },
+}
 ```
 
-A guard decides whether a payload is allowed to run.
-
-A store guard is read through `Store:Get`.
-
-A function guard receives the resolved context, payload, and frame.
-
-Guard callback failures route through `ErrorHandler.Protect` and cause that admission attempt to be skipped.
-
----
-
-## `Effect<ContextValue, Payload>`
-
+### `TraceEvent`
 ```luau
-type EffectResult = nil | (() -> ()) | Task.Task<unknown>
-
-type Effect<ContextValue, Payload> =
-    (context: ContextValue, payload: Payload, frame: RuleFrame) -> EffectResult
-```
-
-An effect performs the side effect.
-
-Return behavior:
-
-| Return value | Meaning |
-|---|---|
-| `nil` | Successful synchronous completion. |
-| function | Cleanup disposer. Replaces the previous disposer. |
-| `Task.Task` | Asynchronous work tracked by the rule. |
-
-Thrown effect failures route through `ErrorHandler.Report` using the rule's local `ErrorPolicy` when provided.
-
----
-
-## `Policy`
-
-```luau
-type Policy = {
-    Concurrency: Concurrency,
-    Capacity: number,
-    Overflow: Overflow,
-    Cooldown: number?,
-    Debounce: number?,
-    Throttle: number?,
-    Leading: boolean,
-    Trailing: boolean,
-    Schedule: Schedule,
-    RecheckGuardBeforeRun: boolean,
-    CancelTasksWhenGuardFalse: boolean,
-    Once: boolean,
-    ErrorPolicy: ErrorHandler.Policy?,
-    Retry: Task.RetryOptions?,
-    Trace: boolean,
+export type TraceEvent = {
+    Event: string,
+    RuleName: string,
     Tag: string?,
 }
 ```
 
-`PartialPolicy` is the same shape with optional fields.
+## Public API — Enum Tables
 
-Use `Rule.DefaultPolicy()` to inspect defaults.
-
-Use `Rule.ValidatePolicy(policy)` before accepting untrusted policy data.
-
----
-
-## Constructors and Module Functions
-
-## `Rule.New`
-
+### `Rule.Concurrency`
 ```luau
-Rule.New<ContextValue, Payload>(name: string): Rule.Rule<ContextValue, Payload>
+Rule.Concurrency = { Exhaust = "Exhaust", Merge = "Merge", Concat = "Concat", Switch = "Switch" }
 ```
 
-Creates a disabled, configurable rule.
-
-### Usage Errors
-
-```text
-Rule.New: name must be a non-empty string
-```
-
----
-
-## `Rule.IsRule`
-
+### `Rule.Overflow`
 ```luau
-Rule.IsRule(value: unknown): boolean
+Rule.Overflow = { Drop = "Drop", Latest = "Latest", Fifo = "Fifo" }
 ```
 
-Returns whether a value is a rule handle created by this module.
-
----
-
-## `Rule.DefaultPolicy`
-
+### `Rule.Schedule`
 ```luau
-Rule.DefaultPolicy(): Rule.Policy
+Rule.Schedule = { Immediate = "Immediate", Deferred = "Deferred" }
 ```
 
-Returns a fresh copy of the default policy.
+## Public API — Constructors
 
----
+### `Rule.New<ContextValue, Payload>(name: string): Rule<ContextValue, Payload>`
 
-## `Rule.ValidatePolicy`
+Creates a new rule with the given name and default policy. The rule is unconfigured until `On`, `Run`, etc. are called.
 
-```luau
-Rule.ValidatePolicy(policy: Rule.PartialPolicy): (boolean, string?)
-```
+**Usage errors:** `name` must be a non-empty string.
 
-Validates policy data without mutating a rule.
+### `Rule.IsRule(value: unknown): boolean`
 
-Returns `true, nil` when valid or `false, message` when invalid.
+Returns `true` if `value` is a rule handle created by this module.
 
----
+### `Rule.DefaultPolicy(): Policy`
 
-## `Rule.SetTracer`
+Returns a copy of the default policy table.
 
-```luau
-Rule.SetTracer(tracer: ((Rule.TraceEvent) -> ())?): ()
-```
+### `Rule.ValidatePolicy(policy: PartialPolicy): (boolean, string?)`
 
-Installs or removes the global rule tracer.
+Validates a partial policy table. Returns `(true, nil)` on success or `(false, errorMessage)` on failure. Does not raise.
 
-Tracer failures route through `ErrorHandler.Protect`.
+### `Rule.SetTracer(tracer: ((TraceEvent) -> ())?): ()`
 
----
+Registers a global tracer for rule lifecycle events. Pass `nil` to remove. Only one tracer is active at a time. Tracer errors route through `ErrorHandler.Protect({ Module = "Rule", Phase = "Trace" })`.
 
-## Instance Configuration
+**Usage errors:** `tracer` must be a function or nil.
 
-Configuration methods must be called before the rule is enabled.
+## Configuration API (chainable, before first Enable)
 
-## `rule:On`
+### `rule:On(signal: Signal.BaseReadableSignal<Payload>): Rule`
 
-```luau
-rule:On(signal: Signal.BaseReadableSignal<Payload>): Rule.Rule<ContextValue, Payload>
-```
+Sets the source signal. Every fire on this signal will be processed by the admission pipeline.
 
-Sets the source signal.
+**Usage errors:** rule must not be destroyed. Must not be called while enabled. `signal` must be a live Signal.
 
-The signal must be live. Readable signals are accepted; the rule does not require a writable source.
+### `rule:When(guard: Guard<ContextValue, Payload>): Rule`
 
----
+Sets the guard. A Store guard is polled at fire time; a function guard is called with context, payload, and frame.
 
-## `rule:When`
+**Usage errors:** rule must not be destroyed. Must not be called while enabled. `guard` must be a Store or function.
 
-```luau
-rule:When(guard: Rule.Guard<ContextValue, Payload>): Rule.Rule<ContextValue, Payload>
-```
+### `rule:Run(effect: Effect<ContextValue, Payload>): Rule`
 
-Sets the optional admission guard.
+Sets the effect function to run when a payload is admitted.
 
----
+**Usage errors:** rule must not be destroyed. Must not be called while enabled. `effect` must be a function.
 
-## `rule:Run`
+### `rule:Policy(policy: PartialPolicy): Rule`
 
-```luau
-rule:Run(effect: Rule.Effect<ContextValue, Payload>): Rule.Rule<ContextValue, Payload>
-```
+Merges `policy` on top of the defaults. All unspecified fields keep their defaults.
 
-Sets the effect callback.
+**Usage errors:** rule must not be destroyed. Must not be called while enabled. `policy` must pass `ValidatePolicy`.
 
----
+### `rule:WithContext(ctx: Context.Context<ContextValue>): Rule`
 
-## `rule:Policy`
+Binds a context handle to this rule. Used as the `context` argument to the guard and effect. Takes priority over the `Enable`-time context.
 
-```luau
-rule:Policy(policy: Rule.PartialPolicy): Rule.Rule<ContextValue, Payload>
-```
+**Usage errors:** rule must not be destroyed. Must not be called while enabled. `ctx` must be a Context.
 
-Applies a validated partial policy over defaults.
+## Lifecycle API
 
-This replaces the current policy snapshot instead of mutating selected fields in place.
+### `rule:Enable(ctx?: Context.Context<ContextValue>): Rule`
 
----
+Increments the enable count. On the first enable (count 0→1): connects to the signal, optionally attaches the store-guard watcher. The context from this call is used if `WithContext` was not set. If neither is set, defaults to an empty `Context.Root({})`.
 
-## `rule:WithContext`
+**Usage errors:** rule must not be destroyed. Signal and effect must be configured. `ctx` must be a Context or nil.
 
-```luau
-rule:WithContext(context: Context.Context<ContextValue>): Rule.Rule<ContextValue, Payload>
-```
+### `rule:Disable(): ()`
 
-Sets the context used when the rule is enabled without an explicit context.
+Decrements the enable count. On the last disable (count 1→0): disconnects from the signal, disconnects the guard watcher, cancels all in-flight tasks with `Task.Reason.ModeExit`, runs the current disposer (if any), and clears all timing state (debounce/throttle timers, concat queue). Safe on already-disabled rules (no-op).
 
----
+### `rule:Destroy(): ()`
 
-## Lifecycle
+Force-disables (if enabled), then marks the rule as destroyed and clears all references. Safe to call multiple times.
 
-## `rule:Enable`
+### `rule:IsEnabled(): boolean`
 
-```luau
-rule:Enable(context: Context.Context<ContextValue>?): Rule.Rule<ContextValue, Payload>
-```
+Returns `true` if the enable count is greater than zero.
 
-Enables the rule. Enable calls are reference-counted. Calling `Enable` multiple times increments an internal count; the rule only fully activates on the first enable and only fully deactivates when the count returns to zero via matching `Disable` calls.
+### `rule:IsDestroyed(): boolean`
 
-The rule must have a signal and effect configured first.
+Returns `true` if the rule has been destroyed.
 
-If `context` is provided, it overrides the configured context while enabled.
+### `rule:Name(): string`
 
-> **Gotcha — reference counting:** `Enable` and `Disable` are paired by count. Two `Enable` calls require two `Disable` calls to fully disable the rule. This is used by FSM modes which may share rules across nested modes. If you call `Enable` twice and `Disable` once, the rule remains active.
+Returns `Policy.Tag` if set, otherwise the name passed to `Rule.New`.
 
----
+### `rule:Metrics(): Metrics`
 
-## `rule:Disable`
+Returns a snapshot of the current metrics.
 
-```luau
-rule:Disable(): ()
-```
+### `rule:ResetMetrics(): ()`
 
-Disables the rule. Decrements the enable reference count. When the count reaches zero, fully disables the rule: disconnects the source signal listener, disconnects guard watchers, cancels in-flight tasks with `Task.Reason.ModeExit`, runs the active disposer, cancels debounce/throttle timers, and clears concat queue state.
+Resets all counters and clears the `CollectedErrors` list.
 
----
+## Admission Pipeline
 
-## `rule:Destroy`
+When the signal fires, the payload is processed through this pipeline in order:
 
-```luau
-rule:Destroy(): ()
-```
+1. **Debounce** — if `Policy.Debounce` is set, the timer is reset and the payload is held. The timer fires the most recent payload after the silence window.
+2. **Throttle** — if `Policy.Throttle` is set, applies leading/trailing throttle logic. `Leading = true` (default) forwards the first payload immediately. `Trailing = true` (default) forwards the most recent payload seen during the window after the window closes.
+3. **Cooldown** — if the elapsed time since the last admitted payload is less than `Policy.Cooldown`, the payload is skipped.
+4. **Guard** — if the guard returns anything other than exactly `true`, the payload is skipped.
+5. **Concurrency** — admission depends on the concurrency mode (see below).
+6. **Schedule** — `"Deferred"` (default): runs the effect via `Scheduler.Defer`. `"Immediate"`: runs the effect synchronously.
 
-Disables the rule if needed, marks it destroyed, and clears configured handles.
+## Concurrency Modes
 
-Destruction is idempotent.
+### `"Exhaust"` (default)
+Admits one payload at a time. While any task is in flight, new payloads are skipped.
 
----
+### `"Merge"`
+Admits up to `Policy.Capacity` concurrent tasks. Payloads beyond capacity are skipped (`"Drop"` only; `Overflow` other than `"Drop"` is invalid for Merge).
 
-## Inspection
+### `"Concat"`
+Admits one at a time and queues subsequent payloads. Queued payloads are processed in order after the current one completes. Queue size is bounded by `Policy.Capacity`. When the queue is full, `Policy.Overflow` determines behavior:
+- `"Drop"` (default): new payload is discarded.
+- `"Latest"`: most recent queued payload is replaced.
+- `"Fifo"`: oldest queued payload is evicted and the new one is appended.
 
-## `rule:IsEnabled`
+### `"Switch"`
+Cancels the current in-flight task (with `Task.Reason.Superseded`) and runs the new payload immediately.
 
-```luau
-rule:IsEnabled(): boolean
-```
+## Effect Lifecycle
 
-Returns `true` when the enable reference count is greater than zero. A rule is enabled as long as at least one `Enable` call has not been matched by a `Disable` call.
+After the effect runs synchronously (non-Task return):
+- If the effect returns `nil`: no cleanup registered.
+- If the effect returns a function: that function is stored as the disposer. The previous disposer (if any) is called first. The disposer runs on the next successful non-Task effect run and on `Disable`.
 
----
+After the effect runs and returns a `Task`:
+- The task is tracked until settlement. Its elapsed time is recorded in `Metrics.AvgMs`.
+- If the task errors or is cancelled: `Metrics.Errors` increments.
+- If `Concurrency = "Concat"`: after the task settles, the next queued payload is processed.
 
-## `rule:IsDestroyed`
+If `Policy.Retry` is set: the effect is wrapped in `Task.Retry` with the given options. The `RuleFrame.Token` is the retry token.
 
-```luau
-rule:IsDestroyed(): boolean
-```
+If `Policy.Once` is true: after the first successful effect start (task launched or sync effect run), the rule is disabled (equivalent to a single `Disable` call that clears state).
 
-Returns whether the rule has been destroyed.
+## Error behavior
 
----
+- Effect errors route through `ErrorHandler.Report({ Module = "Rule", Phase = "Effect", ... })` using `Policy.ErrorPolicy`. If `ErrorPolicy = "Collect"`, the error is also appended to `Metrics.CollectedErrors`.
+- Guard function errors route through `ErrorHandler.Protect({ Module = "Rule", Phase = "Guard" })`; on failure, the payload is treated as denied.
+- Store guard `Get` errors route through the same phase.
+- Disposer errors route through `ErrorHandler.Protect({ Module = "Rule", Phase = "Disposer" })`; on failure, `Metrics.Errors` increments.
+- Tracer errors route through `ErrorHandler.Protect({ Module = "Rule", Phase = "Trace" })`.
+- Configuration method calls on a destroyed rule raise immediately.
+- Configuration method calls while enabled raise immediately.
 
-## `rule:Name`
+## Scheduler behavior
 
-```luau
-rule:Name(): string
-```
+- `Schedule = "Deferred"` (default) runs effects via `Scheduler.Defer`.
+- Debounce uses `Scheduler.Delay`; the handle is cancelled on each new payload and on `Disable`.
+- Throttle uses `Scheduler.Delay`; the handle is cancelled on `Disable`.
 
-Returns `Policy.Tag` when present, otherwise the original rule name.
+## Nil behavior
 
----
+`nil` payloads are valid. The guard and effect receive `nil` as the payload value.
 
-## `rule:Metrics`
+## Context resolution priority
 
-```luau
-rule:Metrics(): Rule.Metrics
-```
+1. `WithContext` handle (if set via `rule:WithContext(ctx)`)
+2. `Enable`-time context (if `rule:Enable(ctx)` is called with a context)
+3. Inherited scope (future: FSM mode context)
+4. Empty `Context.Root({})` (fallback)
 
-Returns a snapshot of run, skip, error, average-time, and collected-error metrics.
+## Not implemented / intentionally omitted
 
----
-
-## `rule:ResetMetrics`
-
-```luau
-rule:ResetMetrics(): ()
-```
-
-Clears metrics on the rule.
-
----
-
-## FSM Integration
-
-Rules should be attached to FSM modes through `mode:Add(rule)`.
-
-There is no separate `rule:Attach` API in the public contract. Mode ownership is clearer because the mode owns when the rule is enabled and disabled.
-
-```luau
-local combatRule = Rule.New("CombatRule")
-    :On(inputSignal)
-    :Run(function(context, payload, frame)
-        print(frame.RuleName, payload)
-    end)
-
-combatMode:Add(combatRule)
-```
-
----
-
-## Gotchas
-
-### Configure before enabling
-
-Most configuration methods raise if called while enabled.
-
-### Effects are runtime failures, not usage errors
-
-Thrown effects route through `ErrorHandler.Report` and obey the rule's local `ErrorPolicy` when configured.
-
-### `Switch` only cancels task results
-
-`Switch` can cancel tracked `Task` results. It cannot preempt arbitrary synchronous Lua work that has already started.
-
-### `Concat` capacity matters
-
-When the concat queue is full, `Overflow` decides whether to drop, replace latest, or evict oldest.
-
-### Store guards can cancel tasks
-
-When `CancelTasksWhenGuardFalse` is true and the guard is a `Store`, in-flight tasks are cancelled when the guard becomes false.
-
----
+- Signal filtering at the rule level: attach a derived signal with `.Filter(...)` instead.
+- Multiple signals: create multiple rules.
+- Per-payload context override: use the `payload` or `frame` arguments instead.
 
 ## Example
 
 ```luau
-local rule: Rule.Rule<{ Player: Player }, number> = Rule.New("DamageRule")
-    :On(damageSignal)
-    :When(canTakeDamageStore)
-    :Policy({
-        Concurrency = Rule.Concurrency.Switch,
-        ErrorPolicy = ErrorHandler.Policy.Warn,
-    })
-    :WithContext(context)
-    :Run(function(contextValue, amount, frame)
-        contextValue.Player:SetAttribute("LastDamage", amount)
-    end)
+local Rule = require(path.to.Rule)
+local Signal = require(path.to.Signal)
+local Task = require(path.to.Task)
 
-rule:Enable()
+local Clicked: Signal.Signal<{ Position: Vector3 }> = Signal.New()
+
+-- Basic rule: run an async effect, skip while one is in flight
+local placeEffect: Rule.Rule<{}, { Position: Vector3 }> = Rule.New("PlaceObject")
+    :On(Clicked)
+    :Run(function(_ctx, payload, frame)
+        return Task.Start(function(token)
+            Task.Sleep(0.5, token)
+            placeObjectAt(payload.Position)
+        end)
+    end)
+    :Enable()
+
+-- With debounce and retry
+local searchRule = Rule.New("Search")
+    :On(inputSignal)
+    :Run(function(_ctx, query, frame)
+        return Task.Start(function(token)
+            return searchApi(query, token)
+        end)
+    end)
+    :Policy({
+        Debounce = 0.3,
+        Concurrency = Rule.Concurrency.Switch,
+        Retry = { Count = 3, Backoff = Task.Backoff.Expo, Base = 0.5 },
+    })
+    :Enable()
+
+-- Metrics
+local m: Rule.Metrics = searchRule:Metrics()
+print("runs:", m.Runs, "skipped:", m.Skipped, "errors:", m.Errors)
+searchRule:ResetMetrics()
+
+-- Cleanup
+searchRule:Disable()
+searchRule:Destroy()
 ```

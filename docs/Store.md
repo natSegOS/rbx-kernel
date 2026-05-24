@@ -1,1264 +1,368 @@
-# Store API Reference
+# Store
 
-`Store` is the reactive state primitive for CoreAPI.
+## Purpose
 
-Place this module at:
+Store is a reactive state container. It holds a single value, notifies subscribers when that value changes, and supports derived stores computed from other stores. All other kernel modules that need to hold reactive state use Store as their primitive.
 
-```text
-ReplicatedStorage/Shared/Kernel/Store
-```
-
-A store holds exactly one value.
-
-Subscribers are notified whenever that value changes.
-
-Unlike `Signal`, which represents discrete events, a `Store` represents persistent state.
-
-`Store` is designed for:
-
-- reactive application state;
-- derived state composition;
-- batched updates;
-- deterministic state propagation;
-- transactional mutation;
-- undo/redo history;
-- state snapshots;
-- UI binding;
-- declarative dataflow.
-
-It depends on:
-
-```text
-ReplicatedStorage/Shared/Kernel/Connection
-ReplicatedStorage/Shared/Kernel/ErrorHandler
-ReplicatedStorage/Shared/Kernel/Scheduler
-ReplicatedStorage/Shared/Kernel/Signal
-```
-
----
-
-# Design Goals
-
-`Store` exists to solve five major architectural problems.
-
-## Persistent Reactive State
-
-Signals model events.
-
-Stores model state.
-
-A store always has a current value.
+## Import
 
 ```luau
-local score = Store.Value(0)
-
-print(score:Get()) -- always valid
+local Store = require(path.to.Store)
 ```
 
----
+## Types
 
-## Declarative Derived State
-
-Derived stores automatically recompute from dependencies.
-
+### `WritableStore<Value>`
 ```luau
-local fullName = Store.Derive(function()
-    return firstName:Get() .. " " .. lastName:Get()
-end, { firstName, lastName })
-```
-
-No manual synchronization is required.
-
----
-
-## Batched Notifications
-
-Multiple synchronous mutations coalesce automatically.
-
-Subscribers are notified once per flush wave rather than once per mutation.
-
-This avoids:
-
-- redundant UI work;
-- recomputation storms;
-- inconsistent intermediate states.
-
----
-
-## Deterministic Runtime Behavior
-
-Subscriber callbacks route through `ErrorHandler`.
-
-Timing behavior routes through `Scheduler`.
-
-Subscription lifecycle routes through `Connection`.
-
-This keeps Store behavior consistent with the rest of the Kernel.
-
----
-
-## Composable State Infrastructure
-
-Stores compose into:
-
-- derived stores;
-- selectors;
-- combined stores;
-- history systems;
-- transactional updates;
-- snapshots;
-- readonly projections.
-
-without requiring bespoke glue code.
-
----
-
-# Core Mental Model
-
-A store has three responsibilities:
-
-```text
-current value
-    ↓
-subscriptions
-    ↓
-derived recomputation
-```
-
-A writable store owns mutable state.
-
-A derived store computes state from dependencies.
-
-Subscribers observe state transitions.
-
----
-
-# Importing
-
-```luau
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-
-local Store = require(ReplicatedStorage.Shared.Kernel.Store)
-```
-
----
-
-# Relationship to Other Kernel Modules
-
-## Relationship to `Signal`
-
-`Store:Changed()` exposes store transitions as a `Signal`.
-
-Signals represent events.
-
-Stores represent state.
-
-A signal may fire zero or many times.
-
-A store always has a current value.
-
----
-
-## Relationship to `Connection`
-
-`Store:Subscribe()` returns `Connection.Connection`.
-
-This makes subscriber lifecycle consistent across the Kernel.
-
----
-
-## Relationship to `Scheduler`
-
-Store notifications flush through `Scheduler.Defer`.
-
-`Transaction` also uses deferred flush behavior.
-
-This allows deterministic scheduler mocking in tests.
-
----
-
-## Relationship to `ErrorHandler`
-
-Subscriber callbacks, equality callbacks, updater callbacks, and derived compute functions are runtime callbacks.
-
-Failures route through `ErrorHandler`.
-
-This ensures:
-
-- one subscriber failure does not stop others;
-- runtime behavior follows global policy;
-- failures remain observable.
-
----
-
-# Exported Types
-
-## `Store.ReadableStore<T>`
-
-```luau
-type ReadableStore<T> = opaque
-```
-
-A readonly reactive state cell.
-
-Readable stores support:
-
-- observation;
-- derivation;
-- subscription;
-- lookup.
-
-Readable stores do not support mutation.
-
----
-
-## `Store.WritableStore<T>`
-
-```luau
-type WritableStore<T> = opaque
-```
-
-A mutable reactive state cell.
-
-Writable stores additionally support:
-
-- `Set`;
-- `Update`.
-
----
-
-## `Store.ValueOptions<T>`
-
-```luau
-type ValueOptions<T> = {
-    Name: string?,
-    Equals: ((T, T) -> boolean)?,
-    ReplaceName: boolean?,
+export type WritableStore<Value> = ReadableStore<Value> & {
+    Set: (self: WritableStore<Value>, value: Value) -> (),
+    Update: (self: WritableStore<Value>, updater: (Value) -> Value) -> (),
 }
 ```
+A store that supports mutation. Created by `Store.Value`.
 
-Options for writable and derived stores.
-
----
-
-## `Store.SubscribeOptions`
-
+### `ReadableStore<Value>`
 ```luau
-type SubscribeOptions = {
+export type ReadableStore<Value> = BaseReadableStore<Value> & {
+    Map: <SelectedValue>(
+        self: ReadableStore<Value>,
+        picker: (Value) -> SelectedValue,
+        equals: ((SelectedValue, SelectedValue) -> boolean)?
+    ) -> BaseReadableStore<SelectedValue>,
+}
+```
+A store with `Map`. `Map` changes the value generic and returns `BaseReadableStore<SelectedValue>`. Created by `Store.Const`, `Store.Derive`, `Store.Select`, `Store.Combine`, `Store.AllTruthy`, `Store.AnyTruthy`, `Store.Match`, `Store.Readonly`, and the `store:Map(...)` operator.
+
+### `BaseReadableStore<Value>`
+```luau
+export type BaseReadableStore<Value> = {
+    Get: ..., Subscribe: ..., Changed: ..., Equals: ...,
+    Name: ..., Deps: ..., Wait: ...,
+    DisconnectAll: ..., IsDestroyed: ..., Destroy: ...,
+}
+```
+The stable base type returned by `Map`. Does not expose `Set`, `Update`, or `Map`. Callers working with `BaseReadableStore` can read but not mutate the store.
+
+### `SubscribeOptions`
+```luau
+export type SubscribeOptions = {
     Immediate: boolean?,
     Deferred: boolean?,
 }
 ```
 
-Controls subscription initialization behavior.
-
-Defaults:
-
+### `ValueOptions<Value>`
 ```luau
-Immediate = true
-Deferred = false
+export type ValueOptions<Value> = {
+    Name: string?,
+    Equals: ((Value, Value) -> boolean)?,
+    ReplaceName: boolean?,
+}
 ```
 
----
-
-# Constructors
-
-# `Store.Value`
-
+### `DeriveOptions<Value>`
 ```luau
-Store.Value<T>(
-    initial: T,
-    opts: Store.ValueOptions<T>?
-): Store.WritableStore<T>
+export type DeriveOptions<Value> = ValueOptions<Value>
 ```
 
-Creates a writable store.
-
-## Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `initial` | `T` | Yes | Initial store value. |
-| `opts` | `Store.ValueOptions<T>?` | No | Optional configuration. |
-
-## Returns
-
-| Type | Description |
-|---|---|
-| `Store.WritableStore<T>` | Writable store. |
-
-## Options
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `Name` | `string?` | `nil` | Global registry name. |
-| `Equals` | `((T, T) -> boolean)?` | `==` | Equality comparator. |
-| `ReplaceName` | `boolean?` | `false` | Replace existing named store. |
-
-## Possible Usage Errors
-
-```text
-Store.Value: opts must be a table or nil
-Store.Value: Name must be a non-empty string or nil
-Store.Value: Equals must be a function or nil
-Store.Value: ReplaceName must be a boolean or nil
-Store.Value: duplicate store name '{name}'
+### `RestoreOptions`
+```luau
+export type RestoreOptions = {
+    Strict: boolean?,
+}
 ```
+
+### `Snapshot`
+```luau
+export type Snapshot = { [any]: any }
+```
+A table mapping store names (strings) or store handles to their captured values.
+
+### `History<Value>`
+```luau
+export type History<Value> = {
+    CanUndo: ReadableStore<boolean>,
+    CanRedo: ReadableStore<boolean>,
+    Undo: () -> boolean,
+    Redo: () -> boolean,
+    Clear: () -> (),
+    Destroy: () -> (),
+}
+```
+
+## Public API — Constructors
+
+### `Store.Value<Value>(initialValue: Value, options: ValueOptions<Value>?): WritableStore<Value>`
+
+Creates a new writable store with the given initial value. Supports `Name`, `Equals`, and `ReplaceName` options.
+
+**Usage errors:** `options` must be a table or nil. `Name` must be a non-empty string or nil. `Equals` must be a function or nil. `ReplaceName` must be a boolean or nil. If `Name` is set and a store with that name is already registered and `ReplaceName` is not `true`, raises.
+
+### `Store.Const<Value>(value: Value): ReadableStore<Value>`
+
+Creates a read-only store whose value can never change. `Set` and `Update` are not available on the returned handle.
+
+### `Store.Derive<Value>(computeValue: () -> Value, dependencies: { ReadableStore<any> }, options: DeriveOptions<Value>?): ReadableStore<Value>`
+
+Creates a derived store that recomputes whenever any dependency changes. The initial value is computed synchronously during creation.
+
+**Usage errors:** `computeValue` must be a function. `dependencies` must be a non-empty dense array of live stores. If the initial compute fails, raises. Supports `Name`, `Equals`, `ReplaceName` via options.
+
+### `Store.Select<InputValue, SelectedValue>(sourceStore, selectValue, valuesAreEqual?): BaseReadableStore<SelectedValue>`
+
+Creates a derived store that applies `selectValue` to the source's value. Equivalent to wrapping `Derive` over a single dependency. `valuesAreEqual` controls when downstream notification is suppressed.
+
+**Usage errors:** `sourceStore` must be a live store. `selectValue` must be a function. `valuesAreEqual` must be a function or nil.
+
+### `Store.Combine(values: { [any]: ReadableStore<any> }): ReadableStore<{ any }>`
+
+Creates a derived store whose value is a table combining the values of all input stores. Accepts either a dense array (result is an array) or a string-keyed table (result mirrors the key structure).
+
+**Usage errors:** `values` must be a non-empty table. Each entry must be a live store.
+
+### `Store.AllTruthy(stores: { ReadableStore<any> }): ReadableStore<boolean>`
+
+Creates a derived store that is `true` when every source store's value is truthy.
+
+**Usage errors:** `stores` must be a non-empty dense array of live stores.
+
+### `Store.AnyTruthy(stores: { ReadableStore<any> }): ReadableStore<boolean>`
+
+Creates a derived store that is `true` when at least one source store's value is truthy.
+
+**Usage errors:** `stores` must be a non-empty dense array of live stores.
+
+### `Store.Match(sourceStore: ReadableStore<any>, cases: { [any]: ReadableStore<any> }): ReadableStore<any>`
+
+Creates a derived store that selects from `cases` using the source store's value as a key. A `"_"` key acts as the default case. If no matching case is found at recompute time, `ErrorHandler.Report` is called with `Module = "Store", Phase = "Match"` and the previous value is retained.
+
+**Usage errors:** `sourceStore` must be a live store. `cases` must be a table of live stores. An initial case must exist (matching key or `"_"`).
+
+### `Store.Readonly<Value>(store: ReadableStore<Value>): ReadableStore<Value>`
+
+Creates a derived store that mirrors the source but removes `Set` and `Update` from the returned type.
+
+**Usage errors:** `store` must be a live store.
+
+## Public API — Static Methods
+
+### `Store.IsStore(value: unknown): boolean`
+
+Returns `true` if `value` is a live store handle created by this module. Destroyed stores return `false`.
+
+### `Store.Batch(block: () -> ()): ()`
+
+Runs `block` synchronously. All store writes inside `block` are coalesced — subscribers are notified once after the outermost batch exits. Errors inside `block` are routed through `ErrorHandler.Report({ Module = "Store", Phase = "Batch" })`; writes made before the error remain applied (no rollback). Nested `Batch` calls are safe.
+
+### `Store.Transaction(block: () -> ()): ()`
+
+Like `Batch`, but notification is deferred via `Scheduler.Defer` instead of flushing synchronously. Useful when notification must not run in the same frame as the writes. Nested transactions work; flush is only scheduled when the outermost transaction exits.
+
+### `Store.Snapshot(...: ReadableStore<any>): Snapshot`
+
+Captures the current values of the given stores. Named stores are stored under their name string; unnamed stores are stored under their handle reference. Only named-store entries can be restored by `Restore`.
+
+**Usage errors:** each argument must be a live store.
+
+### `Store.Restore(snapshot: Snapshot, options: RestoreOptions?): ()`
+
+Restores values from a snapshot. Only string-keyed entries are applied; handle-keyed entries are silently skipped (or raise if `Strict = true`). Unknown names and destroyed or non-writable stores are silently skipped (or raise if `Strict = true`). Runs inside a `Transaction` so all restores are flushed together.
+
+**Usage errors:** `snapshot` must be a table. `Strict` must be a boolean or nil.
+
+### `Store.History<Value>(store: WritableStore<Value>, limit: number?): History<Value>`
+
+Creates an undo/redo history tracker for `store`. Subscribes to changes and maintains undo and redo stacks up to `limit` entries (default `100`). Returns a `History<Value>` with live `CanUndo`/`CanRedo` stores.
+
+**Usage errors:** `store` must be a live writable store (kind `"value"`). `limit` must be a positive integer or nil.
+
+## Instance API
+
+### `store:Get(): Value`
+
+Returns the current value. Raises if the store is destroyed.
+
+### `store:Set(value: Value): ()`
+
+Sets the store's value. If the new value equals the current value (via the custom `Equals` function or `==`), the store is not marked dirty and no notification occurs. Schedules a deferred notification flush.
+
+**Usage errors:** store must not be destroyed. Store must be kind `"value"` (not const, derived, or readonly).
+
+### `store:Update(updater: (Value) -> Value): ()`
+
+Calls `updater(currentValue)` and sets the result. Updater errors propagate directly to the caller — they are not routed through `ErrorHandler`. Equivalent to `store:Set(updater(store:Get()))`.
+
+**Usage errors:** `updater` must be a function. Same write restrictions as `Set`.
+
+### `store:Subscribe(listener: (Value, Value?) -> (), options: SubscribeOptions?): Connection.Connection`
+
+Subscribes `listener` to be called each time the store's value changes after a flush. The listener receives `(newValue, oldValue)`. `oldValue` is `nil` on the first immediate call.
+
+**Options:**
+- `Immediate` (default `true`): call the listener once immediately with the current value.
+- `Deferred` (default `false`): when `Immediate = true`, defer the initial call via `Scheduler.Defer` instead of calling synchronously.
+
+Listener errors route through `ErrorHandler.Protect({ Module = "Store", Phase = "Subscribe" })` and do not abort other listeners. Returns a `Connection`; disconnecting it stops further calls.
+
+**Usage errors:** store must not be destroyed. `listener` must be a function.
+
+### `store:Changed(): Signal.Signal<{ New: Value, Old: Value }>`
+
+Returns the store's `Changed` signal, creating it lazily on first call. The signal fires after each flush with `{ New = newValue, Old = oldValue }`. Fires after all `Subscribe` listeners have run.
+
+**Usage errors:** store must not be destroyed.
+
+### `store:Map<SelectedValue>(picker, equals?): BaseReadableStore<SelectedValue>`
+
+Creates a derived store equivalent to `Store.Select(store, picker, equals)`. Returns `BaseReadableStore<SelectedValue>`.
+
+### `store:Equals(equals: (Value, Value) -> boolean): BaseReadableStore<Value>`
+
+Creates a derived store with the same value but a custom equality function. Useful for suppressing notifications when the value is structurally equal but not reference-equal.
+
+**Usage errors:** store must not be destroyed. `equals` must be a function.
+
+### `store:Name(): string?`
+
+Returns the store's registered name, or `nil` if unnamed or destroyed.
+
+### `store:Deps(): { any }`
+
+Returns a clone of the store's dependency array (stores it recomputes from). Empty for `value` and `const` stores.
+
+### `store:Wait(): (Value, Value)`
+
+Yields the calling coroutine until the store's value changes, then returns `(newValue, oldValue)`. The resume is deferred via `Scheduler.Defer`. If the store is destroyed while waiting, raises `"Store.Wait: store destroyed"`.
+
+**Usage errors:** must be called from a yieldable coroutine. Store must not be destroyed.
+
+### `store:DisconnectAll(): ()`
+
+Disconnects all current subscribers. Safe on destroyed stores (no-op).
+
+### `store:IsDestroyed(): boolean`
+
+Returns `true` if the store has been destroyed.
+
+### `store:Destroy(): ()`
+
+Destroys the store. Recursively destroys all derived consumers, disconnects all subscribers, resumes all waiters with a destruction error, destroys the `Changed` signal if created, and deregisters the store's name. Safe to call multiple times.
+
+## History API
+
+### `history.CanUndo: ReadableStore<boolean>`
+
+A live store that is `true` when there is at least one entry on the undo stack.
+
+### `history.CanRedo: ReadableStore<boolean>`
+
+A live store that is `true` when there is at least one entry on the redo stack.
+
+### `history.Undo(): boolean`
+
+Restores the previous value. Returns `true` if an undo was applied, `false` if the stack is empty or the history is destroyed.
+
+### `history.Redo(): boolean`
+
+Re-applies the next value. Returns `true` if a redo was applied, `false` if the stack is empty or the history is destroyed.
+
+### `history.Clear(): ()`
+
+Clears both the undo and redo stacks.
+
+### `history.Destroy(): ()`
+
+Disconnects the history subscription and destroys the `CanUndo`/`CanRedo` stores. Safe to call multiple times.
+
+## Lifecycle behavior
+
+Store handles live until `Destroy` is called. Derived stores are destroyed when any of their dependencies are destroyed. Destroying a store destroys all derived consumers transitively.
+
+The `Changed` signal is created lazily and destroyed alongside the store.
+
+## Notification behavior
+
+Notifications are batched and deferred by default. After `Set` or `Update`, the store is marked dirty and a single `Scheduler.Defer` callback is scheduled (if none is already scheduled). All dirty stores are flushed in a single deferred pass.
+
+Inside `Store.Batch`, the flush runs synchronously when the outermost batch exits. Inside `Store.Transaction`, the flush is scheduled via `Scheduler.Defer` when the outermost transaction exits.
+
+Flush order within a store: subscribers in connection order, then the `Changed` signal, then waiters.
+
+## Error behavior
+
+- `Set`/`Update` on a destroyed, const, derived, or readonly store raises immediately.
+- `Update` updater errors propagate directly — they are not caught or routed through `ErrorHandler`.
+- Subscriber listener errors route through `ErrorHandler.Protect({ Module = "Store", Phase = "Subscribe" })` and do not abort remaining listeners.
+- Custom `Equals` function errors route through `ErrorHandler.Protect({ Module = "Store", Phase = "Equals" })`; on failure, values are treated as not equal.
+- Derived store compute errors route through `ErrorHandler.Protect({ Module = "Store", Phase = "Derive" })`; on failure, the store value is not updated.
+- `Wait` on a destroyed store raises: `"Store.Wait: store destroyed"`.
+- `Restore` with `Strict = true` raises on unnamed snapshot entries, unknown store names, destroyed stores, and non-writable stores.
+
+## Scheduler behavior
+
+- Dirty-flush is scheduled via `Scheduler.Defer`.
+- `Transaction` schedules its flush via `Scheduler.Defer` on outermost exit.
+- `store:Wait` resume is deferred via `Scheduler.Defer`.
+- Deferred `Subscribe` initial calls use `Scheduler.Defer`.
+- `store:Destroy` resumes waiters via `Scheduler.Defer`.
+
+## Nil behavior
+
+`nil` is a valid store value. `Get` returns `nil` if the stored value is `nil`. `Subscribe` delivers `nil` values normally. `Store.Const(nil)` is valid.
+
+## Named store registry
+
+Stores with a `Name` option are registered globally by name. A duplicate name raises unless `ReplaceName = true`. `Store.Restore` looks up stores by name. `Store.Snapshot` captures named stores under their name key (unnamed stores under their handle reference). The name is deregistered when the store is destroyed.
+
+## Not implemented / intentionally omitted
+
+- Synchronous flush outside of `Batch`: all non-batched writes are deferred.
+- Rollback on `Batch`/`Transaction` block error: writes before the error remain applied.
+- Multiple equality functions: only one `Equals` function per store.
+- Undo/redo for derived stores: `Store.History` only supports `WritableStore` (`kind = "value"`).
 
 ## Example
 
 ```luau
-local score = Store.Value(0)
+local Store = require(path.to.Store)
 
-score:Set(100)
-```
+-- Value store
+local Health: Store.WritableStore<number> = Store.Value(100, { Name = "Health" })
 
----
-
-# `Store.Const`
-
-```luau
-Store.Const<T>(
-    value: T
-): Store.ReadableStore<T>
-```
-
-Creates an immutable store.
-
-## Behavior
-
-Const stores cannot be written to.
-
-Calling `Set` raises immediately.
-
-Useful for:
-
-- stable dependencies;
-- placeholders;
-- readonly defaults;
-- capability injection.
-
-## Example
-
-```luau
-local config = Store.Const({
-    Version = 1,
-})
-```
-
----
-
-# `Store.Derive`
-
-```luau
-Store.Derive<T>(
-    compute: () -> T,
-    deps: { Store.ReadableStore<any> },
-    opts: Store.ValueOptions<T>?
-): Store.ReadableStore<T>
-```
-
-Creates a derived store.
-
-The store recomputes whenever dependencies change.
-
-## Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `compute` | `() -> T` | Yes | Pure derivation function. |
-| `deps` | `{ Store.ReadableStore<any> }` | Yes | Dependency stores. |
-| `opts` | `Store.ValueOptions<T>?` | No | Optional configuration. |
-
-## Behavior
-
-Derived stores:
-
-- recompute automatically;
-- cache current value;
-- propagate changes reactively;
-- cannot be written to directly.
-
-## Runtime Error Behavior
-
-If `compute` throws during recomputation:
-
-1. the failure routes through `ErrorHandler`;
-2. the recomputation is skipped;
-3. the previous value remains active.
-
-If the initial synchronous compute fails during construction:
-
-```text
-Store.Derive: initial compute failed: {error}
-```
-
-is raised.
-
-## Possible Usage Errors
-
-```text
-Store.Derive: compute must be a function
-Store.Derive: deps must be a non-empty dense array
-Store.Derive: dep at index {i} is not a live Store
-```
-
-## Example
-
-```luau
-local a = Store.Value(3)
-local b = Store.Value(4)
-
-local hypotenuse = Store.Derive(function()
-    return math.sqrt(a:Get() ^ 2 + b:Get() ^ 2)
-end, { a, b })
-```
-
----
-
-# `Store.Select`
-
-```luau
-Store.Select<T, U>(
-    source: Store.ReadableStore<T>,
-    picker: (T) -> U,
-    equals: ((U, U) -> boolean)?
-): Store.ReadableStore<U>
-```
-
-Creates a derived projection from a single source.
-
-Equivalent to:
-
-```luau
-Store.Derive(function()
-    return picker(source:Get())
-end, { source })
-```
-
-## Example
-
-```luau
-local playerName = Store.Select(playerStore, function(player)
-    return player.Name
+local connection = Health:Subscribe(function(new: number, old: number?)
+    print("health changed:", old, "->", new)
 end)
-```
 
----
+Health:Set(80)
+connection:Disconnect()
 
-# `Store.Combine`
-
-```luau
-Store.Combine(
-    values: { Store.ReadableStore<any> }
-        | { [any]: Store.ReadableStore<any> }
-): Store.ReadableStore<{ any }>
-```
-
-Combines multiple stores into one derived aggregate store.
-
-Supports:
-
-- dense arrays;
-- keyed maps.
-
-## Example: Array Form
-
-```luau
-local stats = Store.Combine({
-    scoreStore,
-    healthStore,
-})
-```
-
-## Example: Map Form
-
-```luau
-local stats = Store.Combine({
-    Score = scoreStore,
-    Health = healthStore,
-})
-```
-
----
-
-# `Store.AllTruthy`
-
-```luau
-Store.AllTruthy(
-    stores: { Store.ReadableStore<any> }
-): Store.ReadableStore<boolean>
-```
-
-Returns `true` only when every store holds a truthy value.
-
----
-
-# `Store.AnyTruthy`
-
-```luau
-Store.AnyTruthy(
-    stores: { Store.ReadableStore<any> }
-): Store.ReadableStore<boolean>
-```
-
-Returns `true` when at least one store holds a truthy value.
-
----
-
-# `Store.Match`
-
-```luau
-Store.Match(
-    source: Store.ReadableStore<any>,
-    cases: { [any]: Store.ReadableStore<any> }
-): Store.ReadableStore<any>
-```
-
-Selects stores dynamically based on another store's value.
-
-## Example
-
-```luau
-local activeText = Store.Match(mode, {
-    idle = idleDisplay,
-    playing = playDisplay,
-    _ = Store.Const("Unknown"),
-})
-```
-
-`"_"` acts as the default case.
-
----
-
-# `Store.Readonly`
-
-```luau
-Store.Readonly<T>(
-    store: Store.ReadableStore<T>
-): Store.ReadableStore<T>
-```
-
-Creates a readonly mirror of another store.
-
----
-
-# `Store.IsStore`
-
-```luau
-Store.IsStore(value: unknown): boolean
-```
-
-Returns whether `value` is a store handle created by this module. This is an identity predicate — it returns `true` even for destroyed stores if you still hold a reference to the handle.
-
-> **Gotcha:** `Store.IsStore` does not check whether the store is still operational. A destroyed store returns `true`. Use `store:IsDestroyed()` on the handle to check liveness after confirming identity.
-
----
-
-# Instance Methods
-
-# `store:Get`
-
-```luau
-store:Get(): T
-```
-
-Returns the current value.
-
-## Possible Usage Errors
-
-```text
-Store.Get: store is destroyed
-```
-
----
-
-# `store:Set`
-
-```luau
-store:Set(value: T): ()
-```
-
-Updates the store value.
-
-## Behavior
-
-If the configured equality comparator returns `true`, no notification occurs.
-
-Notifications are deferred and batched automatically.
-
-## Runtime Error Behavior
-
-If the equality comparator throws:
-
-1. the failure routes through `ErrorHandler`;
-2. the comparison fails closed;
-3. the update proceeds.
-
-## Possible Usage Errors
-
-```text
-Store.Set: store is destroyed
-Store.Set: store is read-only
-Store.Set: only writable stores support Set
-```
-
-## Example
-
-```luau
-score:Set(100)
-```
-
----
-
-# `store:Update`
-
-```luau
-store:Update(
-    updater: (T) -> T
-): ()
-```
-
-Transforms the current value.
-
-Equivalent to:
-
-```luau
-store:Set(updater(store:Get()))
-```
-
-## Runtime Error Behavior
-
-If `updater` throws:
-
-1. the failure routes through `ErrorHandler`;
-2. the store value remains unchanged.
-
-## Example
-
-```luau
-score:Update(function(value)
-    return value + 1
+-- Derived store
+local IsDead: Store.BaseReadableStore<boolean> = Health:Map(function(hp: number): boolean
+    return hp <= 0
 end)
-```
 
----
-
-# `store:Subscribe`
-
-```luau
-store:Subscribe(
-    listener: (newValue: T, oldValue: T?) -> (),
-    opts: Store.SubscribeOptions?
-): Connection.Connection
-```
-
-Subscribes to store changes.
-
-## Parameters
-
-| Parameter | Type | Required | Description |
-|---|---:|---:|---|
-| `listener` | `(newValue: T, oldValue: T?) -> ()` | Yes | Subscriber callback. `oldValue` is `nil` on initial delivery. |
-| `opts` | `Store.SubscribeOptions?` | No | Subscription behavior. |
-
-## Behavior
-
-By default:
-
-```luau
-listener(currentValue, nil)
-```
-
-fires immediately during subscription.
-
-Later changes receive:
-
-```luau
-listener(newValue, oldValue)
-```
-
-## Deferred Immediate Delivery
-
-If:
-
-```luau
-Deferred = true
-```
-
-the initial delivery occurs through `Scheduler.Defer`.
-
-## Runtime Error Behavior
-
-Subscriber failures route through `ErrorHandler`.
-
-One failing subscriber does not stop others.
-
-## Returns
-
-| Type | Description |
-|---|---|
-| `Connection.Connection` | Subscription handle. |
-
-## Example
-
-```luau
-local connection = score:Subscribe(function(newValue, oldValue)
-    print(oldValue, "→", newValue)
-end)
-```
-
----
-
-# `store:Changed`
-
-```luau
-store:Changed(): Signal.Signal<{ New: T, Old: T }>
-```
-
-Returns a shared lazily-created signal of store transitions.
-
-## Example
-
-```luau
-store:Changed():Connect(function(event)
-    print(event.Old, event.New)
-end)
-```
-
----
-
-# `store:Map`
-
-```luau
-store:Map(
-    picker: (T) -> U,
-    equals: ((U, U) -> boolean)?
-): Store.ReadableStore<U>
-```
-
-Shorthand for `Store.Select(self, picker, equals)`.
-
-> **Gotcha — type inference:** Due to Luau's recursive generic type limitations, `store:Map` returns `Store.BaseReadableStore<U>` at the type level, not `Store.WritableStore<U>` or `Store.ReadableStore<U>`. The result is fully usable at runtime (`Get`, `Subscribe`, `Changed`, etc.), but you cannot chain another `Map` with type inference on the result. Assign to a typed variable or use `Store.Select` directly if you need to chain derivations.
-
----
-
-# `store:Equals`
-
-```luau
-store:Equals(
-    eq: (T, T) -> boolean
-): Store.ReadableStore<T>
-```
-
-Creates a readonly derived store using a different equality comparator.
-
-Useful for deep equality.
-
----
-
-# `store:Name`
-
-```luau
-store:Name(): string?
-```
-
-Returns the registered store name.
-
----
-
-# `store:Deps`
-
-```luau
-store:Deps(): { Store.ReadableStore<any> }
-```
-
-Returns a cloned dependency array.
-
-Non-derived stores return `{}`.
-
----
-
-# `store:Wait`
-
-```luau
-store:Wait(): (T, T)
-```
-
-Yields until the next change.
-
-Returns:
-
-```luau
-(newValue, oldValue)
-```
-
-## Possible Usage Errors
-
-```text
-Store.Wait: must be called from a yieldable coroutine
-Store.Wait: store destroyed
-```
-
----
-
-# `store:DisconnectAll`
-
-```luau
-store:DisconnectAll(): ()
-```
-
-Disconnects all subscribers without destroying the store.
-
----
-
-# `store:IsDestroyed`
-
-```luau
-store:IsDestroyed(): boolean
-```
-
-Returns whether the store has been destroyed.
-
----
-
-# `store:Destroy`
-
-```luau
-store:Destroy(): ()
-```
-
-Destroys the store.
-
-## Behavior
-
-Destroying a store:
-
-1. disconnects subscribers;
-2. destroys downstream derived stores;
-3. resumes active waits with errors;
-4. clears reactive relationships;
-5. unregisters named stores.
-
-Destruction is idempotent.
-
----
-
-# Batch APIs
-
-# `Store.Batch`
-
-```luau
-Store.Batch(
-    block: () -> ()
-): ()
-```
-
-Suppresses notifications during execution.
-
-All pending notifications flush synchronously afterward.
-
-## Runtime Error Behavior
-
-If `block` throws:
-
-1. batching state restores correctly;
-2. pending notifications still flush;
-3. the failure routes through `ErrorHandler`.
-
-## Example
-
-```luau
+-- Undo/redo
+local history: Store.History<number> = Store.History(Health, 50)
+Health:Set(50)
+history.Undo()  -- restores 80
+history.Undo()  -- restores 100
+history.Redo()  -- advances to 80
+
+history.Destroy()
+
+-- Snapshot / Restore
+local snap: Store.Snapshot = Store.Snapshot(Health)
+Health:Set(0)
+Store.Restore(snap)  -- Health back to 80
+
+-- Combine
+local X = Store.Value(1)
+local Y = Store.Value(2)
+local Position: Store.ReadableStore<{ number }> = Store.Combine({ X, Y })
+
+-- Batch: subscribers notified once after the block
 Store.Batch(function()
-    score:Set(100)
-    health:Set(50)
+    X:Set(10)
+    Y:Set(20)
 end)
 ```
-
-Subscribers receive one consolidated flush wave.
-
----
-
-# `Store.Transaction`
-
-```luau
-Store.Transaction(
-    block: () -> ()
-): ()
-```
-
-Like `Batch`, but flushes next frame through `Scheduler.Defer`.
-
-Useful when synchronous call chains should coalesce into one async update wave.
-
-## Runtime Error Behavior
-
-If `block` throws:
-
-1. transaction state restores correctly;
-2. pending updates still flush;
-3. the failure routes through `ErrorHandler`.
-
----
-
-# Snapshot APIs
-
-# `Store.Snapshot`
-
-```luau
-Store.Snapshot(
-    ...: Store.ReadableStore<any>
-): { [any]: any }
-```
-
-Captures current store values.
-
-Named stores use their names as snapshot keys.
-
-Unnamed stores use their handles.
-
----
-
-# `Store.Restore`
-
-```luau
-Store.Restore(
-    snapshot: { [any]: any },
-    opts: { Strict: boolean? }?
-): ()
-```
-
-Restores named writable stores inside a transaction.
-
-## Strict Mode
-
-When:
-
-```luau
-Strict = true
-```
-
-missing, destroyed, or readonly stores raise usage errors.
-
-Otherwise they are skipped silently.
-
----
-
-# History APIs
-
-# `Store.History`
-
-```luau
-Store.History<T>(
-    store: Store.WritableStore<T>,
-    limit: number?
-): History<T>
-```
-
-Attaches undo/redo history.
-
-## Returns
-
-| Member | Description |
-|---|---|
-| `CanUndo` | Boolean store tracking undo availability. |
-| `CanRedo` | Boolean store tracking redo availability. |
-| `Undo()` | Applies previous value. |
-| `Redo()` | Reapplies undone value. |
-| `Clear()` | Clears history stacks. |
-| `Destroy()` | Stops tracking history. |
-
-## Behavior
-
-Undo/redo internally suppress their own writes so history operations do not recursively record themselves.
-
-## Example
-
-```luau
-local history = Store.History(textStore)
-
-history:Undo()
-history:Redo()
-```
-
----
-
-# Notification Semantics
-
-This is one of the most important Store behaviors.
-
-# Notifications Are Deferred
-
-Calling:
-
-```luau
-store:Set(value)
-```
-
-does not immediately call subscribers.
-
-Instead:
-
-1. the store is marked dirty;
-2. a flush is scheduled;
-3. subscribers run during the flush wave.
-
-This prevents:
-
-- redundant recomputation;
-- cascading sync updates;
-- inconsistent intermediate state.
-
----
-
-# Flush Waves
-
-Subscriber callbacks may call `Set`.
-
-This schedules another flush wave.
-
-Flushes continue until no dirty stores remain.
-
-This guarantees eventual consistency.
-
----
-
-# Equality Semantics
-
-Equality comparators determine whether changes propagate.
-
-Default equality uses:
-
-```luau
-==
-```
-
-Custom comparators may implement:
-
-- deep equality;
-- epsilon equality;
-- structural comparison;
-- normalized comparison.
-
----
-
-# Runtime Error Routing
-
-Runtime callbacks route through `ErrorHandler`.
-
-This includes:
-
-- subscriber callbacks;
-- updater callbacks;
-- equality callbacks;
-- derive compute callbacks.
-
-Usage errors still raise immediately.
-
----
-
-# Derived Store Ownership
-
-Derived stores belong to their dependency graph.
-
-Destroying a dependency destroys downstream derived stores automatically.
-
-This prevents leaked reactive graphs.
-
----
-
-# Gotchas
-
-# Notifications Are Not Immediate
-
-This is valid:
-
-```luau
-store:Set(100)
-
-print(store:Get()) -- 100
-```
-
-but subscribers have not necessarily run yet.
-
----
-
-# Derived Compute Functions Must Be Pure
-
-Bad:
-
-```luau
-Store.Derive(function()
-    score:Set(100)
-    return 0
-end, { score })
-```
-
-Derived computes should not mutate stores or cause side effects.
-
----
-
-# Equality Functions Should Be Cheap
-
-Equality runs during every attempted update.
-
-Expensive equality functions can become a bottleneck.
-
----
-
-# Batch And Transaction Are Different
-
-`Batch` flushes synchronously.
-
-`Transaction` flushes next frame.
-
-Choose intentionally.
-
----
-
-# Named Stores Are Global
-
-Two stores cannot share the same name unless replacement is explicitly enabled.
-
----
-
-# Destroying Parents Destroys Derived Children
-
-Destroying a source store tears down downstream derived stores.
-
-Do not hold stale references to destroyed derived stores.
-
----
-
-# Best Practices
-
-# Prefer Derived Stores Over Manual Synchronization
-
-Good:
-
-```luau
-local fullName = Store.Derive(function()
-    return first:Get() .. " " .. last:Get()
-end, { first, last })
-```
-
-Avoid manually synchronizing dependent state.
-
----
-
-# Prefer `Update` For Transform Mutations
-
-Good:
-
-```luau
-score:Update(function(value)
-    return value + 1
-end)
-```
-
----
-
-# Prefer Transactions For Large Update Waves
-
-Good:
-
-```luau
-Store.Transaction(function()
-    score:Set(100)
-    health:Set(50)
-    mana:Set(20)
-end)
-```
-
----
-
-# Use Readonly Views At Boundaries
-
-Expose readonly stores to consumers that should not mutate state.
-
----
-
-# Use `Changed` When Signal Composition Is Desired
-
-Signals integrate naturally with the reactive operator pipeline.
-
----
-
-# Full Example: Reactive Character Stats
-
-```luau
-local health = Store.Value(100)
-local mana = Store.Value(50)
-
-local alive = Store.Select(health, function(value)
-    return value > 0
-end)
-
-alive:Subscribe(function(value)
-    print("alive:", value)
-end)
-
-health:Set(0)
-```
-
----
-
-# Full Example: Derived UI State
-
-```luau
-local loading = Store.Value(false)
-local hasError = Store.Value(false)
-
-local canSubmit = Store.Derive(function()
-    return not loading:Get() and not hasError:Get()
-end, {
-    loading,
-    hasError,
-})
-```
-
----
-
-# Full Example: Transactional Updates
-
-```luau
-Store.Transaction(function()
-    coins:Set(coins:Get() - 10)
-    inventory:Set(newInventory)
-    selectedItem:Set(nil)
-end)
-```
-
----
-
-# Full Example: Undo/Redo
-
-```luau
-local text = Store.Value("")
-local history = Store.History(text)
-
-text:Set("Hello")
-text:Set("Hello World")
-
-history:Undo()
-history:Redo()
-```
-
----
-
-# Summary
-
-Use `Store` whenever systems need persistent reactive state.
-
-Use:
-
-- `Value` for writable state;
-- `Const` for immutable state;
-- `Derive` for reactive computation;
-- `Select` for projections;
-- `Combine` for aggregate state;
-- `Batch` and `Transaction` for coordinated updates;
-- `History` for undo/redo;
-- `Snapshot` and `Restore` for serialization flows.
-
-The result is a deterministic reactive state system integrated with the Kernel lifecycle, timing, and runtime error semantics.

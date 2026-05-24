@@ -27,17 +27,17 @@ export type SignalRecord = {
 	Destroyed: boolean,
 	IsNever: boolean,
 
-	Listeners: { ListenerEntry },
+	Listeners: { ListenerEntry }?,
 	FireDepth: number,
-	Waiters: { WaiterEntry },
+	Waiters: { WaiterEntry }?,
 
 	ReplayPolicy: ReplayPolicy?,
 	ReplayCountLimit: number,
 	ReplayTimeWindow: number,
-	ReplayBuffer: { ReplayEntry },
+	ReplayBuffer: { ReplayEntry }?,
 
-	CleanupCallbacks: { () -> () },
-	TimerHandles: { unknown },
+	CleanupCallbacks: { () -> () }?,
+	TimerHandles: { unknown }?,
 }
 
 export type ThrottleOptions = {
@@ -145,7 +145,5 @@ export type SignalModule = {
 	Race: <Value>(signals: { BaseReadableSignal<Value> }) -> BaseReadableSignal<Value>,
 	Sequence: <Value>(signals: { BaseReadableSignal<Value> }, options: SequenceOptions?) -> BaseReadableSignal<SequenceResult>,
 }
-
-export type SignalMethods = { [string]: unknown }
 
 return table.freeze({})
