@@ -128,3 +128,4 @@ export type RuleModule = {
 }
 
 return table.freeze({})
+

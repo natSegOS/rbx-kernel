@@ -55,7 +55,7 @@ local function getRequiredRuleRecord(ruleHandle: any, usageErrorMessage: string)
 		ErrorHandler.RaiseUsageError(usageErrorMessage)
 	end
 
-	return ruleRecord
+	return ruleRecord :: RuleRecord
 end
 
 local function resolveCtx(ruleRecord: RuleRecord): any
@@ -762,3 +762,4 @@ function Rule.SetTracer(tracer: ((TraceEvent) -> ())?): ()
 end
 
 return table.freeze(Rule) :: RuleModule
+

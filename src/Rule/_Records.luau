@@ -133,3 +133,4 @@ function Records.ValueIsRuleHandle(value: unknown): boolean
 end
 
 return table.freeze(Records)
+
