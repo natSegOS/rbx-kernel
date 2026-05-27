@@ -136,6 +136,10 @@ Creates a derived store that is `true` when at least one source store's value is
 
 Creates a derived store that selects from `cases` using the source store's value as a key. A `"_"` key acts as the default case. If no matching case is found at recompute time, `ErrorHandler.Report` is called with `Module = "Store", Phase = "Match"` and the previous value is retained.
 
+**Gotcha — missing case retains previous value, not `nil`:** When the source key has no matching case and no `"_"` default, the derived store silently retains its last known value rather than becoming `nil`. This can hide logic errors where you expected a key transition to always have a matching case. Always provide a `"_"` default case for exhaustive matching, or add an assertion in your effect code.
+
+**Gotcha — initial key must have a case:** `Store.Match` calls the compute function once during creation. If the source store's initial value has no matching key (and no `"_"` default), `Store.Match` raises immediately with `"Store.Match: initial case not found and no default '_' case"`. This is a construction-time error, not a runtime error.
+
 **Usage errors:** `sourceStore` must be a live store. `cases` must be a table of live stores. An initial case must exist (matching key or `"_"`).
 
 ### `Store.Readonly<Value>(store: ReadableStore<Value>): ReadableStore<Value>`
@@ -194,6 +198,8 @@ Calls `updater(currentValue)` and sets the result. Updater errors propagate dire
 
 **Usage errors:** `updater` must be a function. Same write restrictions as `Set`.
 
+**Gotcha — updater errors are not swallowed by ErrorHandler policy:** Unlike signal listeners or store subscribers, an error thrown inside `updater` propagates directly to the `Update` call site. The active `ErrorHandler` policy has no effect here. Wrap with `pcall` in `Update` calls where the updater might fail.
+
 ### `store:Subscribe(listener: (Value, Value?) -> (), options: SubscribeOptions?): Connection.Connection`
 
 Subscribes `listener` to be called each time the store's value changes after a flush. The listener receives `(newValue, oldValue)`. `oldValue` is `nil` on the first immediate call.
@@ -201,6 +207,10 @@ Subscribes `listener` to be called each time the store's value changes after a f
 **Options:**
 - `Immediate` (default `true`): call the listener once immediately with the current value.
 - `Deferred` (default `false`): when `Immediate = true`, defer the initial call via `Scheduler.Defer` instead of calling synchronously.
+
+**Gotcha — `oldValue` is `nil` on the immediate call:** When `Immediate = true` (the default), the listener is called once right away with `(currentValue, nil)`. `oldValue` is always `nil` on this first call. Do not assume `oldValue` is the previous value — it is only non-nil on subsequent change-triggered calls. If you pass `{ Immediate = false }` to opt out, your listener will never see the initial value; call `store:Get()` separately to read the current state.
+
+**Gotcha — `Immediate = true, Deferred = true` is async:** When both flags are set, the initial call is scheduled via `Scheduler.Defer`. The listener will not have been called by the time `Subscribe` returns. This is useful when you want to avoid calling the listener synchronously during construction.
 
 Listener errors route through `ErrorHandler.Protect({ Module = "Store", Phase = "Subscribe" })` and do not abort other listeners. Returns a `Connection`; disconnecting it stops further calls.
 
@@ -305,6 +315,16 @@ Flush order within a store: subscribers in connection order, then the `Changed` 
 - `store:Wait` resume is deferred via `Scheduler.Defer`.
 - Deferred `Subscribe` initial calls use `Scheduler.Defer`.
 - `store:Destroy` resumes waiters via `Scheduler.Defer`.
+
+## Parallel Luau
+
+Store state — subscriber lists, derived-consumer graphs, the named store registry, and the notification flush queue — is module-level shared state. **All Store API calls must be made from the serial (main-thread) phase.** Calling `Set`, `Update`, `Get`, `Subscribe`, `Batch`, `Transaction`, or `Derive` from a parallel-phase coroutine is not safe:
+
+- `Set` / `Update` mark the store dirty and schedule a deferred flush via `Scheduler.Defer`. The flush iterates subscriber lists and fires the `Changed` signal — all of which touches shared state that other subscribers may be modifying.
+- `Get` reads module-level state that can be concurrently modified by a `Set` on another thread.
+- `Batch` / `Transaction` use a shared batch-depth counter that is not atomic.
+
+In a Roblox game using Parallel Luau with Actors, each Actor has its own require cache, so each Actor has its own Store module instance. Stores created inside an Actor are isolated from stores in other Actors. However, within a single Actor, any `task.desynchronize()` / parallel work must call `task.synchronize()` before calling any Store API.
 
 ## Nil behavior
 

@@ -150,6 +150,8 @@ Creates a task that fulfills after `seconds` seconds. If `delayedCallback` is pr
 
 Yields the calling coroutine for `seconds` seconds. Returns `(true, nil)` on completion, or `(false, reason)` if the token is cancelled. Must be called from a yieldable coroutine. If `token` is already cancelled before `Sleep` is called, returns immediately without sleeping.
 
+**Gotcha:** `Sleep` cannot be called from a parallel-phase coroutine (`task.desynchronize()`). Roblox does not permit yielding inside a parallel worker, so the call raises immediately in that context. It also cannot be called from a non-yieldable context such as a synchronous `Signal:Connect` listener. Call `Sleep` only from coroutines started by `Task.Start`, `coroutine.wrap`, or equivalent yieldable contexts.
+
 **Usage errors:** `seconds` must be non-negative. `token` must be a live token or nil. Must be called from a yieldable coroutine.
 
 ### `Task.Resolved<Value>(value: Value): Task<Value>`
@@ -175,6 +177,8 @@ Fulfills with an array of values when all tasks fulfill, in the original order. 
 ### `Task.Race<Value>(tasks: { Task<Value> }): Task<Value>`
 
 Settles with the outcome of whichever task settles first. All other tasks are left running — they are not cancelled.
+
+**Gotcha:** `Task.Race` does **not** cancel the losing tasks. If the losers represent long-lived work (timers, network requests, retry loops), they continue running until they settle or you cancel them manually. Always cancel losers explicitly if their continued execution is undesirable.
 
 **Usage errors:** same as `All`.
 
@@ -205,6 +209,8 @@ Runs `makeAttempt` up to `options.Count` times. Between attempts, sleeps for a d
 - `Backoff`: `"Fixed"` (constant delay) or `"Expo"` (exponential backoff: `Base * 2^(attempt - 1)`).
 - `Base`: base delay in seconds (non-negative).
 - `Jitter`: fractional jitter applied to each delay (non-negative, or nil). Applied as `delay *= 1 + ((random * 2 - 1) * jitter)`.
+
+**Gotcha:** `"Expo"` backoff doubles on every attempt. With `Base = 1` and `Count = 5`, the inter-attempt delays are `1 s, 2 s, 4 s, 8 s` — the fifth attempt does not start until 15 seconds after the first. Large `Base` values compound this rapidly; for short retry loops prefer `"Fixed"` or a small `Base`.
 
 **Usage errors:** `makeAttempt` must be a function. `options` must be a table with valid fields.
 
@@ -282,6 +288,8 @@ Status predicates. `IsDone` is `true` for any non-pending status.
 
 Registers a callback to run when the task settles. If already settled, defers via `Scheduler.Defer`. `value` is the fulfilled value, error value, or cancellation reason string depending on `status`. Callback errors route through `ErrorHandler.Protect({ Module = "Task", Phase = "Finally" })`. Returns `self` for chaining.
 
+**Gotcha:** If the task is **already settled** when `Finally` is called, the callback is delivered asynchronously on the next frame via `Scheduler.Defer` — not synchronously. Code that calls `Finally` on an already-settled task and expects the callback to have run by the next line will see stale state. Use `task:Result()` or `task:Error()` for immediate, non-blocking status reads.
+
 ### `task:Await(token?: Token): (boolean, Value | unknown)`
 
 Yields the calling coroutine until the task settles. Returns `(true, value)` on fulfillment or `(false, errorOrReason)` on failure/cancellation. If `token` is provided and is already cancelled, returns immediately. If `token` is cancelled while awaiting, resumes with `(false, reason)`.
@@ -318,6 +326,8 @@ Returns the cancellation reason string, or nil if not cancelled.
 
 Registers `callback` to be called when the token is cancelled. If the token is already cancelled, defers the call via `Scheduler.Defer` and returns an already-disconnected connection. Callback errors route through `ErrorHandler.Protect({ Module = "Task", Phase = "TokenCancel" })`.
 
+**Gotcha:** If the token is **already cancelled** when `OnCancel` is called, the callback is deferred and the returned connection is immediately disconnected. You cannot prevent the callback from running by disconnecting the returned connection — once deferred, it will fire on the next frame regardless. Check `token:Cancelled()` before calling `OnCancel` if you want conditional registration.
+
 **Usage errors:** `callback` must be a function.
 
 ## Lifecycle behavior
@@ -351,6 +361,18 @@ If the task body is still running when the task is cancelled (e.g., it is awaiti
 - `Finally` callbacks are delivered via `Scheduler.Defer`.
 - `Token.OnCancel` callbacks are deferred via `Scheduler.Defer`.
 - `task:Await` and `token:OnCancel` on already-settled/cancelled handles defer the callback.
+
+## Parallel Luau
+
+Task's private state — the task record map, token record map, group record map, and the active tracer — is stored in module-level tables. **All Task API calls must be made from the serial (main-thread) phase.**
+
+`Task.Sleep` and `task:Await` yield the calling coroutine. Roblox does not permit yielding inside a parallel-phase coroutine (`task.desynchronize()`), so these calls raise immediately if invoked from a parallel worker. Call them only from coroutines running on the main thread.
+
+`Task.SetTracer` mutates module-level state and must be called from the serial phase only.
+
+**Gotcha — each Actor has its own Task module instance:** In a Roblox game using Parallel Luau with Actors, each Actor has its own require cache. Tasks created in one Actor cannot be `Await`ed, cancelled, grouped, or chained with tasks from a different Actor. Cross-actor coordination must use Roblox's native signal-passing primitives (e.g., `Actor:SendMessage`), not Task handles.
+
+**Gotcha — `Task.Start` is asynchronous even when called from parallel:** `Task.Start` calls `Scheduler.Defer`, which is permitted from a parallel phase. However, the task body always runs on the main thread — not in the parallel worker. There is no mechanism to run a task body inside a parallel-phase coroutine using this module.
 
 ## Nil behavior
 

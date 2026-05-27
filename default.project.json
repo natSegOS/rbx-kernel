@@ -1,0 +1,57 @@
+{
+  "name": "rbx-coreapi",
+  "tree": {
+    "$className": "Folder",
+    "Connection": {
+      "$path": "src/Connection.luau"
+    },
+    "ErrorHandler": {
+      "$path": "src/ErrorHandler.luau"
+    },
+    "Scheduler": {
+      "$path": "src/Scheduler.luau"
+    },
+    "Signal": {
+      "$path": "src/Signal/Signal.luau",
+      "_Records": { "$path": "src/Signal/_Records.luau" },
+      "_Replay": { "$path": "src/Signal/_Replay.luau" },
+      "_Types": { "$path": "src/Signal/_Types.luau" },
+      "_Validation": { "$path": "src/Signal/_Validation.luau" }
+    },
+    "Store": {
+      "$path": "src/Store/Store.luau",
+      "_Notifications": { "$path": "src/Store/_Notifications.luau" },
+      "_Records": { "$path": "src/Store/_Records.luau" },
+      "_Types": { "$path": "src/Store/_Types.luau" },
+      "_Validation": { "$path": "src/Store/_Validation.luau" }
+    },
+    "Task": {
+      "$path": "src/Task/Task.luau",
+      "_Records": { "$path": "src/Task/_Records.luau" },
+      "_Types": { "$path": "src/Task/_Types.luau" },
+      "_Validation": { "$path": "src/Task/_Validation.luau" }
+    },
+    "Context": {
+      "$path": "src/Context/Context.luau",
+      "_Destruction": { "$path": "src/Context/_Destruction.luau" },
+      "_Lookup": { "$path": "src/Context/_Lookup.luau" },
+      "_Records": { "$path": "src/Context/_Records.luau" },
+      "_Types": { "$path": "src/Context/_Types.luau" },
+      "_Validation": { "$path": "src/Context/_Validation.luau" }
+    },
+    "Rule": {
+      "$path": "src/Rule/Rule.luau",
+      "_Metrics": { "$path": "src/Rule/_Metrics.luau" },
+      "_Policy": { "$path": "src/Rule/_Policy.luau" },
+      "_Records": { "$path": "src/Rule/_Records.luau" },
+      "_Types": { "$path": "src/Rule/_Types.luau" }
+    },
+    "FSM": {
+      "$path": "src/FSM/FSM.luau",
+      "_PathComputation": { "$path": "src/FSM/_PathComputation.luau" },
+      "_Policy": { "$path": "src/FSM/_Policy.luau" },
+      "_Records": { "$path": "src/FSM/_Records.luau" },
+      "_Types": { "$path": "src/FSM/_Types.luau" }
+    }
+  }
+}

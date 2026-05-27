@@ -376,6 +376,18 @@ ErrorHandler.ClearCollected() -- discard without reading
 
 ---
 
+## Parallel Luau
+
+ErrorHandler's three module-level values — active policy, active reporter, and collected-error list — are **shared global state**. They are not isolated per Actor or per thread. All ErrorHandler API calls must be made from the serial (main-thread) phase:
+
+- `SetPolicy` / `SetReporter` mutate module-level variables and must never be called from a parallel coroutine.
+- `Report` and `Protect` may be called from kernel internals that in turn run from the main thread, which is safe. Calling them directly from a parallel phase races with other threads modifying policy state.
+- `TakeCollected` / `ClearCollected` mutate the collected list and are not parallel-safe.
+
+**Gotcha — `Policy.Collect` grows unboundedly:** Under `Policy.Collect`, every `Report` call appends a snapshot to the internal list. If your code never calls `TakeCollected()` or `ClearCollected()`, this list grows for the entire lifetime of the module. In production, prefer `"Warn"` or `"Swallow"` over `"Collect"` unless you have an active consumer draining the list.
+
+**Gotcha — `Policy.Throw` re-raises at the caller's location, not at the `Report` site:** The stack level for `Throw` is computed by walking frames until a frame outside kernel source prefixes is found. If you call `Report` from application code that is at the same source prefix as the kernel, the error location may appear one level above where you expect.
+
 ## Lifecycle behavior
 
 ErrorHandler has no lifecycle. It is stateless except for three module-level values:

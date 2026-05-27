@@ -85,6 +85,8 @@ Creates a root context pre-populated with `values`. The `Values` type is preserv
 
 Creates a new typed key identified by `name`. Each call returns a distinct key even if `name` is the same string. The name is used for readable error messages only — keys are compared by reference, not by name.
 
+**Gotcha:** Two calls to `Context.Key("Foo")` produce **two different keys** — not the same key. A value stored under one cannot be retrieved by the other. Always module-scope a key and re-export that single value; never call `Context.Key` twice with the same name expecting them to be interchangeable.
+
 **Usage errors:** `name` must be a non-empty string.
 
 ### `Context.IsContext(value: unknown): boolean`
@@ -103,9 +105,13 @@ Resolves `key` by walking the context tree (current → parent → root). For vi
 
 Like `Require` but returns `nil` instead of raising when the key is absent, not visible, or when the context is destroyed. Does resolve lazy providers if the key is found.
 
+**Gotcha:** `Maybe` returns `nil` for two distinct situations: (1) the key is absent from the tree, and (2) the key is present but its stored value is `nil`. These are indistinguishable from the return value alone. If you need to tell the difference, call `context:Has(key)` first — `true` means the key exists (even if the value is `nil`), `false` means it is absent.
+
 ### `context:Has(key): boolean`
 
 Returns `true` if `key` is present anywhere in the tree (including as an unresolved lazy provider). Does **not** resolve lazy providers. Returns `false` if the key is absent, not visible, or the context is destroyed. Does not raise for invalid or missing keys.
+
+**Gotcha:** `Has` returns `true` for keys registered via `ProvideLazy` even if the provider has never been called. The provider is invoked only on the first `Require` or `Maybe` for that key. Use `Has` for presence checks and `Require`/`Maybe` when you actually need the value.
 
 ### `context:Set<StoredValue>(key, value: StoredValue): ()`
 
@@ -116,6 +122,8 @@ Stores `value` under `key` in the current layer. Overwrites any existing stored 
 ### `context:Provide(values: ContextValues): ()`
 
 Stores multiple values in the current layer. Equivalent to calling `Set` for each entry. Note: Lua table literals drop `nil` values, so entries intended to store explicit `nil` presence must use `Set` instead.
+
+**Gotcha:** `{ [MyKey] = nil }` is an empty table in Lua — the nil entry is never constructed. Calling `Provide` with such a literal is a silent no-op for that key. To make `Has(MyKey)` return `true` while the resolved value is `nil`, call `context:Set(MyKey, nil)` explicitly.
 
 **Usage errors:** same as `Set`. `values` must be a table with valid keys.
 
@@ -195,6 +203,14 @@ Explicit `nil` is a valid stored value. Presence is tracked via the `StoredValue
 ## Scheduler behavior
 
 `OnDestroy` called on an already-destroyed context defers the callback via `Scheduler.Defer` so all `OnDestroy` callbacks experience consistent asynchronous delivery regardless of when they were registered relative to destruction.
+
+## Parallel Luau
+
+Context's private state — the context record map, lazy provider entries, and child-list tracking — is stored in module-level tables. **All Context API calls must be made from the serial (main-thread) phase.** Calling `Require`, `Set`, `Provide`, `Layer`, `Destroy`, or any other Context method from a parallel-phase coroutine (`task.desynchronize()`) is not safe and will race with other threads reading or writing the same records.
+
+**Gotcha — each Actor has its own Context module instance:** In a Roblox game using Parallel Luau with Actors, each Actor has its own require cache. A context created in one Actor cannot be passed to or used from another Actor — the handle's private state lives in the creating Actor's module instance and is not visible to others. All Context usage must stay within a single Actor (or the main script).
+
+**Gotcha — `OnDestroy` on an already-destroyed context defers asynchronously:** If `OnDestroy` is called after `Destroy`, the callback fires on the next frame via `Scheduler.Defer`. Code that registers `OnDestroy` after destruction and then immediately checks side-effects will not see them yet.
 
 ## Not implemented / intentionally omitted
 

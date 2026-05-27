@@ -277,6 +277,19 @@ The driver itself is also called through `ErrorHandler.Protect`. If the driver's
 - `OnStep` when the driver fails to return a valid Connection raises an appropriate message.
 - `SetDriver` with a non-table or non-function fields raises immediately.
 
+## Parallel Luau
+
+`task.defer` and `task.delay` are permitted from parallel-phase coroutines by Roblox. However, Scheduler's internal state (the active-driver reference, set via `SetDriver`) is module-level and **not parallel-safe**. The practical rules are:
+
+- `Scheduler.Defer` and `Scheduler.Delay` may be called from a parallel phase because they only invoke `task.defer`/`task.delay` under the hood. The **callback itself always runs on the main thread** (serial phase), regardless of where `Defer`/`Delay` was called.
+- `Scheduler.Cancel` from a parallel phase can race with the timer already having fired. Cancel only from the serial phase to avoid races.
+- `Scheduler.Now` reads `time()` which is safe to call from parallel.
+- `Scheduler.OnStep`, `Scheduler.SetDriver`, and `Scheduler.ResetDriver` mutate module-level state and must be called from the serial phase only.
+
+**Gotcha — `OnStep` in headless environments:** If `RunService` is not available when the Scheduler module first loads (e.g., a standalone test runner without Roblox services), `defaultDriver.OnStep` is `nil`. Any call to `Scheduler.OnStep` without first providing a custom driver with an `OnStep` field raises `"Scheduler.OnStep: no step driver available"`. Provide a custom step driver in test setups.
+
+**Gotcha — driver switchover does not migrate existing handles:** Handles returned by `Defer`/`Delay` under one driver are opaque values meaningful only to that driver's `Cancel`. After `SetDriver` or `ResetDriver`, any previously returned handles should be considered stale — do not pass them to the new driver's `Cancel`. Outstanding callbacks scheduled under the old driver will still fire under that driver's runtime.
+
 ## Not implemented / intentionally omitted
 
 - `RunService.RenderStepped` / `RunService.Stepped`: only `Heartbeat` is exposed. Other step events can be surfaced through a custom `OnStep` driver.

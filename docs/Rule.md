@@ -115,6 +115,31 @@ export type TraceEvent = {
 }
 ```
 
+## Policy Field Reference
+
+The fields in `Policy` / `PartialPolicy` that are not obvious from the type alone:
+
+| Field | Default | Description |
+|---|---|---|
+| `Concurrency` | `"Exhaust"` | How concurrent effect runs are managed. See Concurrency Modes. |
+| `Capacity` | `math.huge` | Maximum concurrent tasks (`"Merge"`) or queue depth (`"Concat"`). |
+| `Overflow` | `"Drop"` | What happens when capacity is exceeded. Valid only for `"Concat"`. |
+| `Cooldown` | `nil` | Minimum seconds between admitted payloads. |
+| `Debounce` | `nil` | Hold the latest payload for this many seconds of silence before admitting. |
+| `Throttle` | `nil` | Window in seconds. `Leading` controls first-fire, `Trailing` controls post-window fire. |
+| `Leading` | `true` | Forward the first payload in a throttle window immediately. |
+| `Trailing` | `true` | Forward the last seen payload after a throttle window closes. |
+| `Schedule` | `"Deferred"` | `"Deferred"` runs the effect via `Scheduler.Defer`; `"Immediate"` runs it synchronously. |
+| `RecheckGuardBeforeRun` | `false` | If `true`, the guard is evaluated a **second time** immediately before the effect runs (after passing concurrency and scheduling). If the guard returns non-`true` on the second check, the payload is discarded. |
+| `CancelTasksWhenGuardFalse` | `false` | If `true`, any in-flight tasks are cancelled when the Store guard transitions from `true` to `false`. **Only works with Store guards** — function guards are evaluated once at fire time and do not trigger cancellation on subsequent state changes. |
+| `Once` | `false` | Disable the rule after the first successful effect start. See Effect Lifecycle. |
+| `ErrorPolicy` | `nil` | `ErrorHandler.Policy` override for effect errors. Falls back to the global policy when `nil`. |
+| `Retry` | `nil` | Wrap the effect in `Task.Retry` with these options. |
+| `Trace` | `false` | Emit trace events for this rule. |
+| `Tag` | `nil` | Display label (overrides the constructor name in `rule:Name()` and traces). |
+
+---
+
 ## Public API — Enum Tables
 
 ### `Rule.Concurrency`
@@ -159,6 +184,10 @@ Registers a global tracer for rule lifecycle events. Pass `nil` to remove. Only 
 **Usage errors:** `tracer` must be a function or nil.
 
 ## Configuration API (chainable, before first Enable)
+
+**Gotcha:** All configuration methods (`On`, `When`, `Run`, `Policy`, `WithContext`) raise if the rule has ever been enabled — even if it is currently disabled. Once a rule has been enabled once, its configuration is locked. To change configuration, destroy the rule and create a new one.
+
+
 
 ### `rule:On(signal: Signal.BaseReadableSignal<Payload>): Rule`
 
@@ -233,7 +262,7 @@ When the signal fires, the payload is processed through this pipeline in order:
 1. **Debounce** — if `Policy.Debounce` is set, the timer is reset and the payload is held. The timer fires the most recent payload after the silence window.
 2. **Throttle** — if `Policy.Throttle` is set, applies leading/trailing throttle logic. `Leading = true` (default) forwards the first payload immediately. `Trailing = true` (default) forwards the most recent payload seen during the window after the window closes.
 3. **Cooldown** — if the elapsed time since the last admitted payload is less than `Policy.Cooldown`, the payload is skipped.
-4. **Guard** — if the guard returns anything other than exactly `true`, the payload is skipped.
+4. **Guard** — if the guard returns anything other than exactly `true`, the payload is skipped. If `Policy.RecheckGuardBeforeRun` is `true`, the guard is evaluated a **second time** immediately before the effect executes (after the scheduler fires it); a non-`true` result at that point discards the payload silently.
 5. **Concurrency** — admission depends on the concurrency mode (see below).
 6. **Schedule** — `"Deferred"` (default): runs the effect via `Scheduler.Defer`. `"Immediate"`: runs the effect synchronously.
 
@@ -269,6 +298,10 @@ If `Policy.Retry` is set: the effect is wrapped in `Task.Retry` with the given o
 
 If `Policy.Once` is true: after the first successful effect start (task launched or sync effect run), the rule is disabled (equivalent to a single `Disable` call that clears state).
 
+**Gotcha (`Once`):** Disable happens at **effect start**, not at effect completion. If the effect returns a Task, the rule is disabled the moment the Task is returned — the task itself may still be running. A re-enable after that point starts a fresh activation.
+
+**Gotcha (`CancelTasksWhenGuardFalse`):** In-flight task cancellation only fires when a **Store guard** transitions from `true` to `false`. Function guards are evaluated once at fire time and do not produce ongoing subscriptions — setting `CancelTasksWhenGuardFalse = true` with a function guard has no effect on in-flight tasks.
+
 ## Error behavior
 
 - Effect errors route through `ErrorHandler.Report({ Module = "Rule", Phase = "Effect", ... })` using `Policy.ErrorPolicy`. If `ErrorPolicy = "Collect"`, the error is also appended to `Metrics.CollectedErrors`.
@@ -284,6 +317,14 @@ If `Policy.Once` is true: after the first successful effect start (task launched
 - `Schedule = "Deferred"` (default) runs effects via `Scheduler.Defer`.
 - Debounce uses `Scheduler.Delay`; the handle is cancelled on each new payload and on `Disable`.
 - Throttle uses `Scheduler.Delay`; the handle is cancelled on `Disable`.
+
+## Parallel Luau
+
+Rule's internal state — listener registration, debounce/throttle timer handles, the concat queue, the active tracer — is stored in module-level tables. **All Rule API calls must be made from the serial (main-thread) phase.** Calling `Enable`, `Disable`, `Destroy`, or any configuration method from a parallel-phase coroutine is not safe.
+
+Effects themselves always run on the main thread. `Schedule = "Deferred"` dispatches via `Scheduler.Defer`, which is safe to call from parallel, but the effect callback always executes on the main thread. `Schedule = "Immediate"` runs synchronously at the signal fire site — if the signal fires on the main thread (which all kernel signals do), the effect runs on the main thread.
+
+**Gotcha — each Actor has its own Rule module instance:** A rule created in one Actor cannot be enabled, disabled, or shared across Actors. All Rule usage must stay within a single Actor.
 
 ## Nil behavior
 

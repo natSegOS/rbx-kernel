@@ -1,0 +1,1207 @@
+╭─── Claude Code v2.1.150 ─────────────────────────────────────────────────────╮
+│                                                    │ Tips for getting        │
+│                Welcome back Nathan!                │ started                 │
+│                                                    │ Run /init to create a … │
+│                       ▐▛███▜▌                      │ ─────────────────────── │
+│                      ▝▜█████▛▘                     │ What's new              │
+│                        ▘▘ ▝▝                       │ Internal infrastructur… │
+│  Sonnet 4.6 · Claude Pro · nathan.es@icloud.com's  │ `/usage` now shows a p… │
+│  Organization                                      │ `/diff` detail view ca… │
+│         ~/Development/Personal/rbx-coreapi         │ /release-notes for more │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+✻ Conversation compacted (ctrl+o for history)
+
+  ⎿  Referenced file docs/Store.md
+  ⎿  Referenced file docs/Signal.md
+  ⎿  Read docs/ErrorHandler.md (425 lines)
+  ⎿  Read docs/Scheduler.md (299 lines)
+  ⎿  Read docs/Connection.md (207 lines)
+
+  Read 2 files (ctrl+o to expand)
+
+⏺ Now let me read the remaining two docs.
+
+  Read 2 files (ctrl+o to expand)
+
+⏺ I'll work through the four remaining docs (Task, Context, Rule, FSM) adding
+  Parallel Luau sections and inline gotchas. I'll batch the first edit to each
+  file in parallel, then continue round by round.
+
+  Round 1 — gotchas for Task.Race, Context.Key, Rule Policy fields, and FSM
+  OnExit:
+
+⏺ Update(docs/Task.md)
+  ⎿  Added 2 lines
+      176  
+      177  Settles with the outcome of whichever task settles first. All 
+           other tasks are left running — they are not cancelled.
+      178  
+      179 +**Gotcha:** `Task.Race` does **not** cancel the losing tasks. 
+          +If the losers represent long-lived work (timers, network reque
+          +sts, retry loops), they continue running until they settle or 
+          +you cancel them manually. Always cancel losers explicitly if t
+          +heir continued execution is undesirable.                      
+      180 +                                                              
+      181  **Usage errors:** same as `All`.
+      182  
+      183  ### `Task.Any<Value>(tasks: { Task<Value> }): Task<Value>`
+
+⏺ Update(docs/Context.md)
+  ⎿  Added 2 lines
+      85  
+      86  Creates a new typed key identified by `name`. Each call returns
+           a distinct key even if `name` is the same string. The name is 
+          used for readable error messages only — keys are compared by re
+          ference, not by name.
+      87  
+      88 +**Gotcha:** Two calls to `Context.Key("Foo")` produce **two dif
+         +ferent keys** — not the same key. A value stored under one cann
+         +ot be retrieved by the other. Always module-scope a key and re-
+         +export that single value; never call `Context.Key` twice with t
+         +he same name expecting them to be interchangeable.             
+      89 +                                                               
+      90  **Usage errors:** `name` must be a non-empty string.
+      91  
+      92  ### `Context.IsContext(value: unknown): boolean`
+
+⏺ Update(docs/Rule.md)
+  ⎿  Added 25 lines
+      115  }
+      116  ```
+      117  
+      118 +## Policy Field Reference                                     
+      119 +                                                              
+      120 +The fields in `Policy` / `PartialPolicy` that are not obvious 
+          +from the type alone:                                          
+      121 +                                                              
+      122 +| Field | Default | Description |                             
+      123 +|---|---|---|                                                 
+      124 +| `Concurrency` | `"Exhaust"` | How concurrent effect runs are
+          + managed. See Concurrency Modes. |                            
+      125 +| `Capacity` | `math.huge` | Maximum concurrent tasks (`"Merge
+          +"`) or queue depth (`"Concat"`). |                            
+      126 +| `Overflow` | `"Drop"` | What happens when capacity is exceed
+          +ed. Valid only for `"Concat"`. |                              
+      127 +| `Cooldown` | `nil` | Minimum seconds between admitted payloa
+          +ds. |                                                         
+      128 +| `Debounce` | `nil` | Hold the latest payload for this many s
+          +econds of silence before admitting. |                         
+      129 +| `Throttle` | `nil` | Window in seconds. `Leading` controls f
+          +irst-fire, `Trailing` controls post-window fire. |            
+      130 +| `Leading` | `true` | Forward the first payload in a throttle
+          + window immediately. |                                        
+      131 +| `Trailing` | `true` | Forward the last seen payload after a 
+          +throttle window closes. |                                     
+      132 +| `Schedule` | `"Deferred"` | `"Deferred"` runs the effect via
+          + `Scheduler.Defer`; `"Immediate"` runs it synchronously. |    
+      133 +| `RecheckGuardBeforeRun` | `false` | If `true`, the guard is 
+          +evaluated a **second time** immediately before the effect runs
+          + (after passing concurrency and scheduling). If the guard retu
+          +rns non-`true` on the second check, the payload is discarded. 
+          +|                                                             
+      134 +| `CancelTasksWhenGuardFalse` | `false` | If `true`, any in-fl
+          +ight tasks are cancelled when the Store guard transitions from
+          + `true` to `false`. **Only works with Store guards** — functio
+          +n guards are evaluated once at fire time and do not trigger ca
+          +ncellation on subsequent state changes. |                     
+      135 +| `Once` | `false` | Disable the rule after the first successf
+          +ul effect start. See Effect Lifecycle. |                      
+      136 +| `ErrorPolicy` | `nil` | `ErrorHandler.Policy` override for e
+          +ffect errors. Falls back to the global policy when `nil`. |   
+      137 +| `Retry` | `nil` | Wrap the effect in `Task.Retry` with these
+          + options. |                                                   
+      138 +| `Trace` | `false` | Emit trace events for this rule. |      
+      139 +| `Tag` | `nil` | Display label (overrides the constructor nam
+          +e in `rule:Name()` and traces). |                             
+      140 +                                                              
+      141 +---                                                           
+      142 +                                                              
+      143  ## Public API — Enum Tables
+      144  
+      145  ### `Rule.Concurrency`
+
+⏺ Update(docs/FSM.md)
+  ⎿  Added 2 lines
+      347  
+      348  Registers a callback to run synchronously when the mode is exi
+           ted. Async exit is not supported — if `fn` returns a Task, it 
+           is ignored and `ErrorHandler.Report({ Module = "FSM", Phase = 
+           "ExitTaskIgnored" })` is called. Returns `self`.
+      349  
+      350 +**Gotcha:** Returning a `Task` from `OnExit` does **not** dela
+          +y the transition or track the task — the transition completes 
+          +immediately and the task reference is dropped. If you need asy
+          +nc cleanup tied to a mode's lifetime, start the cleanup task i
+          +n `OnEnter` and cancel it via the mode's task group on exit, o
+          +r use `mode:Add` to register it.                              
+      351 +                                                              
+      352  **Usage errors:** Mode must not be destroyed. `fn` must be a f
+           unction.
+      353  
+      354  ### `mode:OnUpdate(fn: (ctx: Context.Context<ContextValue>, dt
+           : number, frame: UpdateFrame) -> ()): Mode<ContextValue>`
+
+⏺ Round 2 — Retry backoff, Context.Provide nil, Rule admission pipeline,
+  FSM.Mode.Add:
+
+⏺ Update(docs/Task.md)
+  ⎿  Added 2 lines
+      208  - `Base`: base delay in seconds (non-negative).
+      209  - `Jitter`: fractional jitter applied to each delay (non-negat
+           ive, or nil). Applied as `delay *= 1 + ((random * 2 - 1) * jit
+           ter)`.
+      210  
+      211 +**Gotcha:** `"Expo"` backoff doubles on every attempt. With `B
+          +ase = 1` and `Count = 5`, the inter-attempt delays are `1 s, 2
+          + s, 4 s, 8 s` — the fifth attempt does not start until 15 seco
+          +nds after the first. Large `Base` values compound this rapidly
+          +; for short retry loops prefer `"Fixed"` or a small `Base`.   
+      212 +                                                              
+      213  **Usage errors:** `makeAttempt` must be a function. `options` 
+           must be a table with valid fields.
+      214  
+      215  ### `Task.FromRoblox(robloxSignal: RBXScriptSignal, untilSigna
+           l?: RBXScriptSignal): Task<{ any }>`
+
+⏺ Update(docs/Context.md)
+  ⎿  Added 2 lines
+      119  
+      120  Stores multiple values in the current layer. Equivalent to cal
+           ling `Set` for each entry. Note: Lua table literals drop `nil`
+            values, so entries intended to store explicit `nil` presence 
+           must use `Set` instead.
+      121  
+      122 +**Gotcha:** `{ [MyKey] = nil }` is an empty table in Lua — the
+          + nil entry is never constructed. Calling `Provide` with such a
+          + literal is a silent no-op for that key. To make `Has(MyKey)` 
+          +return `true` while the resolved value is `nil`, call `context
+          +:Set(MyKey, nil)` explicitly.                                 
+      123 +                                                              
+      124  **Usage errors:** same as `Set`. `values` must be a table with
+            valid keys.
+      125  
+      126  ### `context:ProvideLazy<ResolvedValue>(key, provider: LazyVal
+           ueProvider<ResolvedValue>): ()`
+
+⏺ Update(docs/Rule.md)
+  ⎿  Added 1 line, removed 1 line
+      258  1. **Debounce** — if `Policy.Debounce` is set, the timer is re
+           set and the payload is held. The timer fires the most recent p
+           ayload after the silence window.
+      259  2. **Throttle** — if `Policy.Throttle` is set, applies leading
+           /trailing throttle logic. `Leading = true` (default) forwards 
+           the first payload immediately. `Trailing = true` (default) for
+           wards the most recent payload seen during the window after the
+            window closes.
+      260  3. **Cooldown** — if the elapsed time since the last admitted 
+           payload is less than `Policy.Cooldown`, the payload is skipped
+           .
+      261 -4. **Guard** — if the guard returns anything other than exactl
+          -y `true`, the payload is skipped.                             
+      261 +4. **Guard** — if the guard returns anything other than exactl
+          +y `true`, the payload is skipped. If `Policy.RecheckGuardBefor
+          +eRun` is `true`, the guard is evaluated a **second time** imme
+          +diately before the effect executes (after the scheduler fires 
+          +it); a non-`true` result at that point discards the payload si
+          +lently.                                                       
+      262  5. **Concurrency** — admission depends on the concurrency mode
+            (see below).
+      263  6. **Schedule** — `"Deferred"` (default): runs the effect via 
+           `Scheduler.Defer`. `"Immediate"`: runs the effect synchronousl
+           y.
+      264  
+
+⏺ Update(docs/FSM.md)
+  ⎿  Added 2 lines
+      365  - **Mode handle**: sets this mode as the parent of the child m
+           ode (establishes hierarchy). Raises if the child already has a
+            parent, if a cycle is detected, or if the child belongs to a 
+           different FSM.
+      366  - **Function**: a factory `(ctx, frame) -> disposer? | Task?` 
+           called on enter (and immediately if already active).
+      367  
+      368 +**Gotcha:** If you call `mode:Add(factory)` while the mode is 
+          +already in the active path, the factory fires **immediately an
+          +d synchronously** — not on the next enter. This means any disp
+          +oser it returns is registered for the current activation, not 
+          +a future one. If this is undesirable, set up the factory befor
+          +e calling `fsm:Start`.                                        
+      369 +                                                              
+      370  Returns `self`.
+      371  
+      372  **Usage errors:** Mode must not be destroyed. Resource must be
+            a Rule, Task, Mode, or function.
+
+⏺ Round 3 — Task.Sleep parallel restriction, Context.Maybe ambiguity, Rule
+  CancelTasksWhenGuardFalse, FSM.Mode.Destroy:
+
+⏺ Update(docs/Task.md)
+  ⎿  Added 2 lines
+      150  
+      151  Yields the calling coroutine for `seconds` seconds. Returns `(
+           true, nil)` on completion, or `(false, reason)` if the token i
+           s cancelled. Must be called from a yieldable coroutine. If `to
+           ken` is already cancelled before `Sleep` is called, returns im
+           mediately without sleeping.
+      152  
+      153 +**Gotcha:** `Sleep` cannot be called from a parallel-phase cor
+          +outine (`task.desynchronize()`). Roblox does not permit yieldi
+          +ng inside a parallel worker, so the call raises immediately in
+          + that context. It also cannot be called from a non-yieldable c
+          +ontext such as a synchronous `Signal:Connect` listener. Call `
+          +Sleep` only from coroutines started by `Task.Start`, `coroutin
+          +e.wrap`, or equivalent yieldable contexts.                    
+      154 +                                                              
+      155  **Usage errors:** `seconds` must be non-negative. `token` must
+            be a live token or nil. Must be called from a yieldable corou
+           tine.
+      156  
+      157  ### `Task.Resolved<Value>(value: Value): Task<Value>`
+
+⏺ Update(docs/Context.md)
+  ⎿  Added 2 lines
+      105  
+      106  Like `Require` but returns `nil` instead of raising when the k
+           ey is absent, not visible, or when the context is destroyed. D
+           oes resolve lazy providers if the key is found.
+      107  
+      108 +**Gotcha:** `Maybe` returns `nil` for two distinct situations:
+          + (1) the key is absent from the tree, and (2) the key is prese
+          +nt but its stored value is `nil`. These are indistinguishable 
+          +from the return value alone. If you need to tell the differenc
+          +e, call `context:Has(key)` first — `true` means the key exists
+          + (even if the value is `nil`), `false` means it is absent.    
+      109 +                                                              
+      110  ### `context:Has(key): boolean`
+      111  
+      112  Returns `true` if `key` is present anywhere in the tree (inclu
+           ding as an unresolved lazy provider). Does **not** resolve laz
+           y providers. Returns `false` if the key is absent, not visible
+           , or the context is destroyed. Does not raise for invalid or m
+           issing keys.
+
+⏺ Update(docs/Rule.md)
+  ⎿  Added 4 lines
+      294  
+      295  If `Policy.Once` is true: after the first successful effect st
+           art (task launched or sync effect run), the rule is disabled (
+           equivalent to a single `Disable` call that clears state).
+      296  
+      297 +**Gotcha (`Once`):** Disable happens at **effect start**, not 
+          +at effect completion. If the effect returns a Task, the rule i
+          +s disabled the moment the Task is returned — the task itself m
+          +ay still be running. A re-enable after that point starts a fre
+          +sh activation.                                                
+      298 +                                                              
+      299 +**Gotcha (`CancelTasksWhenGuardFalse`):** In-flight task cance
+          +llation only fires when a **Store guard** transitions from `tr
+          +ue` to `false`. Function guards are evaluated once at fire tim
+          +e and do not produce ongoing subscriptions — setting `CancelTa
+          +sksWhenGuardFalse = true` with a function guard has no effect 
+          +on in-flight tasks.                                           
+      300 +                                                              
+      301  ## Error behavior
+      302  
+      303  - Effect errors route through `ErrorHandler.Report({ Module = 
+           "Rule", Phase = "Effect", ... })` using `Policy.ErrorPolicy`. 
+           If `ErrorPolicy = "Collect"`, the error is also appended to `M
+           etrics.CollectedErrors`.
+
+⏺ Update(docs/FSM.md)  ⎿  Added 2 lines
+      417  
+      418  Removes the mode from its FSM's registry, destroys all attache
+           d rules, destroys the task group, and clears all callbacks and
+            guards. Raises if the mode is currently active (still in the 
+           active path). Safe to call on already-destroyed modes (no-op).
+      419  
+      420 +**Gotcha:** Calling `mode:Destroy()` while the mode (or any of
+          + its ancestors) is in the active path raises immediately. To r
+          +emove a mode at runtime, first switch the FSM out of that mode
+          +, then call `Destroy` from a callback registered after the tra
+          +nsition completes (e.g., via `fsm:OnTransition`).             
+      421 +                                                              
+      422  **Usage errors:** Mode must not be active when destroyed.
+      423  
+      424  ## Transition Algorithm
+
+⏺ Round 4 — Finally deferred delivery, Context.Has lazy, Rule
+  config-after-enable, FSM.Policy/Switch:
+
+⏺ Update(docs/Task.md)
+  ⎿  Added 2 lines
+      288  
+      289  Registers a callback to run when the task settles. If already 
+           settled, defers via `Scheduler.Defer`. `value` is the fulfille
+           d value, error value, or cancellation reason string depending 
+           on `status`. Callback errors route through `ErrorHandler.Prote
+           ct({ Module = "Task", Phase = "Finally" })`. Returns `self` fo
+           r chaining.
+      290  
+      291 +**Gotcha:** If the task is **already settled** when `Finally` 
+          +is called, the callback is delivered asynchronously on the nex
+          +t frame via `Scheduler.Defer` — not synchronously. Code that c
+          +alls `Finally` on an already-settled task and expects the call
+          +back to have run by the next line will see stale state. Use `t
+          +ask:Result()` or `task:Error()` for immediate, non-blocking st
+          +atus reads.                                                   
+      292 +                                                              
+      293  ### `task:Await(token?: Token): (boolean, Value | unknown)`
+      294  
+      295  Yields the calling coroutine until the task settles. Returns `
+           (true, value)` on fulfillment or `(false, errorOrReason)` on f
+           ailure/cancellation. If `token` is provided and is already can
+           celled, returns immediately. If `token` is cancelled while awa
+           iting, resumes with `(false, reason)`.
+
+⏺ Update(docs/Context.md)
+  ⎿  Added 2 lines
+      111  
+      112  Returns `true` if `key` is present anywhere in the tree (inclu
+           ding as an unresolved lazy provider). Does **not** resolve laz
+           y providers. Returns `false` if the key is absent, not visible
+           , or the context is destroyed. Does not raise for invalid or m
+           issing keys.
+      113  
+      114 +**Gotcha:** `Has` returns `true` for keys registered via `Prov
+          +ideLazy` even if the provider has never been called. The provi
+          +der is invoked only on the first `Require` or `Maybe` for that
+          + key. Use `Has` for presence checks and `Require`/`Maybe` when
+          + you actually need the value.                                 
+      115 +                                                              
+      116  ### `context:Set<StoredValue>(key, value: StoredValue): ()`
+      117  
+      118  Stores `value` under `key` in the current layer. Overwrites an
+           y existing stored value or lazy provider for that key. Only mu
+           tates the current layer.
+
+⏺ Update(docs/Rule.md)
+  ⎿  Added 4 lines
+      185  
+      186  ## Configuration API (chainable, before first Enable)
+      187  
+      188 +**Gotcha:** All configuration methods (`On`, `When`, `Run`, `P
+          +olicy`, `WithContext`) raise if the rule has ever been enabled
+          + — even if it is currently disabled. Once a rule has been enab
+          +led once, its configuration is locked. To change configuration
+          +, destroy the rule and create a new one.                      
+      189 +                                                              
+      190 +                                                              
+      191 +                                                              
+      192  ### `rule:On(signal: Signal.BaseReadableSignal<Payload>): Rule
+           `
+      193  
+      194  Sets the source signal. Every fire on this signal will be proc
+           essed by the admission pipeline.
+
+⏺ Update(docs/FSM.md)
+  ⎿  Added 2 lines
+      292  
+      293  Merges `opts` on top of the current policy. Returns `self` for
+            chaining.
+      294  
+      295 +**Gotcha:** Policy changes are only valid before `Start`. Call
+          +ing `fsm:Policy(...)` after `Start` raises immediately. Set al
+          +l policy options during FSM setup before calling `fsm:Start`. 
+      296 +                                                              
+      297  **Usage errors:** FSM must not be destroyed. Must not be calle
+           d after `Start`. `opts` must pass `ValidatePolicy`.
+      298  
+      299  ### `fsm:IsStarted(): boolean`
+
+⏺ Round 5 — OnCancel gotcha, Context/Rule Parallel Luau sections, FSM Switch
+  gotcha:
+
+⏺ Update(docs/Task.md)
+  ⎿  Added 2 lines
+      326  
+      327  Registers `callback` to be called when the token is cancelled.
+            If the token is already cancelled, defers the call via `Sched
+           uler.Defer` and returns an already-disconnected connection. Ca
+           llback errors route through `ErrorHandler.Protect({ Module = "
+           Task", Phase = "TokenCancel" })`.
+      328  
+      329 +**Gotcha:** If the token is **already cancelled** when `OnCanc
+          +el` is called, the callback is deferred and the returned conne
+          +ction is immediately disconnected. You cannot prevent the call
+          +back from running by disconnecting the returned connection — o
+          +nce deferred, it will fire on the next frame regardless. Check
+          + `token:Cancelled()` before calling `OnCancel` if you want con
+          +ditional registration.                                        
+      330 +                                                              
+      331  **Usage errors:** `callback` must be a function.
+      332  
+      333  ## Lifecycle behavior
+
+⏺ Update(docs/Context.md)
+  ⎿  Added 8 lines
+      204  
+      205  `OnDestroy` called on an already-destroyed context defers the 
+           callback via `Scheduler.Defer` so all `OnDestroy` callbacks ex
+           perience consistent asynchronous delivery regardless of when t
+           hey were registered relative to destruction.
+      206  
+      207 +## Parallel Luau                                              
+      208 +                                                              
+      209 +Context's private state — the context record map, lazy provide
+          +r entries, and child-list tracking — is stored in module-level
+          + tables. **All Context API calls must be made from the serial 
+          +(main-thread) phase.** Calling `Require`, `Set`, `Provide`, `L
+          +ayer`, `Destroy`, or any other Context method from a parallel-
+          +phase coroutine (`task.desynchronize()`) is not safe and will 
+          +race with other threads reading or writing the same records.  
+      210 +                                                              
+      211 +**Gotcha — each Actor has its own Context module instance:** I
+          +n a Roblox game using Parallel Luau with Actors, each Actor ha
+          +s its own require cache. A context created in one Actor cannot
+          + be passed to or used from another Actor — the handle's privat
+          +e state lives in the creating Actor's module instance and is n
+          +ot visible to others. All Context usage must stay within a sin
+          +gle Actor (or the main script).                               
+      212 +                                                              
+      213 +**Gotcha — `OnDestroy` on an already-destroyed context defers 
+          +asynchronously:** If `OnDestroy` is called after `Destroy`, th
+          +e callback fires on the next frame via `Scheduler.Defer`. Code
+          + that registers `OnDestroy` after destruction and then immedia
+          +tely checks side-effects will not see them yet.               
+      214 +                                                              
+      215  ## Not implemented / intentionally omitted
+      216  
+      217  - Reactive state: use Store.
+
+⏺ Update(docs/Rule.md)
+  ⎿  Added 8 lines
+      318  - Debounce uses `Scheduler.Delay`; the handle is cancelled on 
+           each new payload and on `Disable`.
+      319  - Throttle uses `Scheduler.Delay`; the handle is cancelled on 
+           `Disable`.
+      320  
+      321 +## Parallel Luau                                              
+      322 +                                                              
+      323 +Rule's internal state — listener registration, debounce/thrott
+          +le timer handles, the concat queue, the active tracer — is sto
+          +red in module-level tables. **All Rule API calls must be made 
+          +from the serial (main-thread) phase.** Calling `Enable`, `Disa
+          +ble`, `Destroy`, or any configuration method from a parallel-p
+          +hase coroutine is not safe.                                   
+      324 +                                                              
+      325 +Effects themselves always run on the main thread. `Schedule = 
+          +"Deferred"` dispatches via `Scheduler.Defer`, which is safe to
+          + call from parallel, but the effect callback always executes o
+          +n the main thread. `Schedule = "Immediate"` runs synchronously
+          + at the signal fire site — if the signal fires on the main thr
+          +ead (which all kernel signals do), the effect runs on the main
+          + thread.                                                      
+      326 +                                                              
+      327 +**Gotcha — each Actor has its own Rule module instance:** A ru
+          +le created in one Actor cannot be enabled, disabled, or shared
+          + across Actors. All Rule usage must stay within a single Actor
+          +.                                                             
+      328 +                                                              
+      329  ## Nil behavior
+      330  
+      331  `nil` payloads are valid. The guard and effect receive `nil` a
+           s the payload value.
+
+⏺ Update(docs/FSM.md)
+  ⎿  Added 2 lines
+      227  
+      228  - If `Policy.SingleSwitchPerFrame = true` (default): deferred 
+           switches collapse — only the last request per frame fires.
+      229  - If `Policy.SingleSwitchPerFrame = false`: each deferred requ
+           est fires independently.
+      230 +                                                              
+      231 +**Gotcha (`SingleSwitchPerFrame`):** When `SingleSwitchPerFram
+          +e = true` (the default), calling `Switch` multiple times in th
+          +e same frame results in **only the last target mode being ente
+          +red** — all earlier requests are silently discarded. This is i
+          +ntentional for UI and input-driven FSMs where rapid changes sh
+          +ould settle to the final state, but it means intermediate stat
+          +es are never entered. If every intermediate state must execute
+          +, set `SingleSwitchPerFrame = false` or use immediate switches
+          +.                                                             
+      232  - If called while transitioning: queued per `Policy.Deferral` 
+           (`"Queue"` or `"Drop"`).
+      233  - No-ops if `name` is already the current leaf mode.
+      234  
+
+⏺ Round 6 — Parallel Luau sections for Task.md and FSM.md:
+
+⏺ Update(docs/Task.md)
+  ⎿  Added 12 lines
+      362  - `Token.OnCancel` callbacks are deferred via `Scheduler.Defer
+           `.
+      363  - `task:Await` and `token:OnCancel` on already-settled/cancell
+           ed handles defer the callback.
+      364  
+      365 +## Parallel Luau                                              
+      366 +                                                              
+      367 +Task's private state — the task record map, token record map, 
+          +group record map, and the active tracer — is stored in module-
+          +level tables. **All Task API calls must be made from the seria
+          +l (main-thread) phase.**                                      
+      368 +                                                              
+      369 +`Task.Sleep` and `task:Await` yield the calling coroutine. Rob
+          +lox does not permit yielding inside a parallel-phase coroutine
+          + (`task.desynchronize()`), so these calls raise immediately if
+          + invoked from a parallel worker. Call them only from coroutine
+          +s running on the main thread.                                 
+      370 +                                                              
+      371 +`Task.SetTracer` mutates module-level state and must be called
+          + from the serial phase only.                                  
+      372 +                                                              
+      373 +**Gotcha — each Actor has its own Task module instance:** In a
+          + Roblox game using Parallel Luau with Actors, each Actor has i
+          +ts own require cache. Tasks created in one Actor cannot be `Aw
+          +ait`ed, cancelled, grouped, or chained with tasks from a diffe
+          +rent Actor. Cross-actor coordination must use Roblox's native 
+          +signal-passing primitives (e.g., `Actor:SendMessage`), not Tas
+          +k handles.                                                    
+      374 +                                                              
+      375 +**Gotcha — `Task.Start` is asynchronous even when called from 
+          +parallel:** `Task.Start` calls `Scheduler.Defer`, which is per
+          +mitted from a parallel phase. However, the task body always ru
+          +ns on the main thread — not in the parallel worker. There is n
+          +o mechanism to run a task body inside a parallel-phase corouti
+          +ne using this module.                                         
+      376 +                                                              
+      377  ## Nil behavior
+      378  
+      379  `nil` is a valid fulfilled value. `Task.Resolved(nil)` creates
+            a fulfilled task with `nil`. `task:Result()` returns `(true, 
+           nil)` for a fulfilled task whose value is `nil`.
+
+⏺ Update(docs/FSM.md)
+  ⎿  Added 14 lines
+      511  - `Destroy` is idempotent. Calling it while disposing (during 
+           another `Destroy`) is a no-op.
+      512  - Mode `Destroy` raises if the mode is currently active.
+      513  
+      514 +## Parallel Luau                                              
+      515 +                                                              
+      516 +FSM's internal state — the mode registry, active path, history
+          + map, transition queue, and `IsActiveStore` table — is stored 
+          +in module-level tables. **All FSM API calls must be made from 
+          +the serial (main-thread) phase.**                             
+      517 +                                                              
+      518 +`fsm:Switch` by default dispatches via `Scheduler.Defer`. `Sch
+          +eduler.Defer` is permitted from a parallel phase, but the tran
+          +sition itself executes on the main thread. `opts.Immediate = t
+          +rue` makes the transition synchronous — never call it from a p
+          +arallel phase, as it would execute mode enter/exit callbacks (
+          +which touch DataModel state) from within a parallel coroutine.
+      519 +                                                              
+      520 +`OnUpdate` callbacks are connected to `Scheduler.OnStep` (back
+          +ed by `RunService.Heartbeat`), which fires on the main thread.
+          + No `OnUpdate` callback ever runs in a parallel phase.        
+      521 +                                                              
+      522 +`FSM.SetTracer` mutates module-level state and must be called 
+          +from the serial phase only.                                   
+      523 +                                                              
+      524 +**Gotcha — each Actor has its own FSM module instance:** In a 
+          +Roblox game using Parallel Luau with Actors, each Actor has an
+          + isolated require cache. An FSM created in one Actor cannot be
+          + shared with or observed from another Actor. All FSM state, tr
+          +ansitions, and mode callbacks are local to the creating Actor.
+      525 +                                                              
+      526 +**Gotcha — deferred `Switch` from a parallel phase:** Calling 
+          +`fsm:Switch(name)` (non-immediate) from a parallel coroutine i
+          +s technically permitted because `Scheduler.Defer` is safe from
+          + parallel, but the resulting transition reads and writes modul
+          +e-level FSM state on the main thread. If another `Switch` fire
+          +s before the deferred one executes, `SingleSwitchPerFrame` may
+          + collapse both into the later request.                        
+      527 +                                                              
+      528  ## Nil behavior
+      529  
+      530  `Reason` and `Data` in `SwitchOptions`, `GuardOptions`, and fr
+           ames may be `nil`. Guard functions receiving a `nil` context v
+           alue are called with the current context. `Snapshot.ActivePath
+           ` may be empty; `Restore` with an empty path is a no-op.
+
+⏺ All four docs are now fully updated. Let me check the repo structure before
+  writing the publishing guidance.
+
+  Listed 2 directories (ctrl+o to expand)
+
+⏺ All four docs are now complete. Here's the full publishing roadmap:
+
+  ---
+  Publishing Guide
+
+  Step 1 — GitHub repository
+
+  Everything lives in rbx-coreapi/ already. Push it to a public GitHub repo:
+
+  gh repo create rbx-coreapi --public --source . --push
+
+  The repo needs a root README.md — this is what people land on and what Wally
+  displays. A good README for a Roblox library includes: what it is, the install
+   command, a minimal usage example per module, and a link to the documentation
+  site. I can write this file for you when you're ready.
+
+  ---
+  Step 2 — Rojo project file
+
+  Roblox tooling (Wally, Rojo) needs a project manifest that maps src/ to a
+  Roblox Instance tree. Create default.project.json:
+
+  {
+    "name": "rbx-coreapi",
+    "tree": {
+      "$className": "Folder",
+      "Connection":    { "$path": "src/Connection.luau" },
+      "ErrorHandler":  { "$path": "src/ErrorHandler.luau" },
+      "Scheduler":     { "$path": "src/Scheduler.luau" },
+      "Signal":        { "$path": "src/Signal" },
+      "Store":         { "$path": "src/Store" },
+      "Task":          { "$path": "src/Task" },
+      "Context":       { "$path": "src/Context" },
+      "Rule":          { "$path": "src/Rule" },
+      "FSM":           { "$path": "src/FSM" }
+    }
+  }
+
+  Each sub-folder (Signal/, Store/, etc.) needs a top-level init.luau (or rename
+   Signal.luau → init.luau) so Rojo maps them to ModuleScripts that can be
+  required directly. Without this, users have to write
+  require(pkg.Signal.Signal) instead of require(pkg.Signal).
+
+  ---
+  Step 3 — Wally package
+
+  Wally (https://wally.run) is the standard Roblox package manager. Create
+  wally.toml at the repo root:
+
+  [package]
+  name = "yourname/rbx-coreapi"
+  version = "0.1.0"
+  registry = "https://github.com/UpliftGames/wally-index"
+  realm = "shared"
+  description = "Reactive kernel for Roblox: Signal, Store, Task, Rule, FSM, 
+  Context, Scheduler"
+  license = "MIT"
+
+  Then:
+  1. Create an account at wally.run (https://wally.run) and authenticate with
+  wally login
+  2. wally publish from the repo root
+
+  Users install it with wally install yourname/rbx-coreapi@0.1.0 and require
+  modules via require(Packages.Signal), require(Packages.Store), etc.
+
+  ---
+  Step 4 — Documentation site
+
+  Your docs are already in Markdown under docs/ — the fastest path to a polished
+   site is VitePress (used by Fusion, Lune, and many popular Roblox libraries)
+  or MkDocs Material (used by Zap, Wally itself).
+
+  VitePress (recommended — cleaner for API reference):
+  npm install -D vitepress
+  npx vitepress init   # point it at ./docs
+
+  Add a docs/.vitepress/config.ts with a sidebar listing all nine modules. Then:
+  npx vitepress build   # produces docs/.vitepress/dist/
+
+  Enable GitHub Pages via Settings → Pages → Source: GitHub Actions and add a
+  workflow that runs vitepress build and deploys dist/. Your docs will live at
+  https://yourname.github.io/rbx-coreapi.
+
+  MkDocs Material (simpler if you prefer Python tooling):
+  pip install mkdocs-material
+  mkdocs build
+
+  I can generate the config file for either option.
+
+  ---
+  Step 5 — DevForum post
+
+  Post in DevForum → Resources → Community Resources
+  (https://devforum.roblox.com/c/resources/community-resources/). Structure:
+
+  1. What it is — 2-3 sentences. "A reactive kernel for Roblox: nine composable
+  primitives covering signals, reactive state, async tasks, effect runners,
+  hierarchical state machines, and scoped dependency injection."
+  2. Why it matters — What problem it solves over hand-rolled alternatives (type
+   safety, error routing, parallel-safe design).
+  3. Install — the wally install one-liner.
+  4. Quick examples — one code block per module, 8-12 lines each. Show the
+  golden path.
+  5. Documentation link — your GitHub Pages URL.
+  6. Source link — your GitHub repo.
+
+  DevForum rewards posts with working examples and a clear "who should use this"
+   statement. Avoid long prose; show code early.
+
+  ---
+  Recommended order
+
+  1. Rename Signal/Signal.luau → Signal/init.luau (and the same for the other
+  module subdirectories) so require(pkg.Signal) works
+  2. Add default.project.json
+  3. Add wally.toml
+  4. Write README.md
+  5. Set up VitePress + GitHub Actions
+  6. wally publish
+  7. DevForum post once the site is live
+
+  Want me to generate any of these files (default.project.json, wally.toml, the
+  VitePress config, or the GitHub Actions workflow)?
+
+✻ Baked for 12m 24s
+
+❯ actually i dont want to go through the whole wally/toml process as this isnt  
+  an official package yet. right now i just want to make it accessible over     
+  github and maybe as a downloadable roblox model from github or through        
+  copy-pasting source code or publishing it as a model on roblox. then the      
+  documentation as well, all linked from the roblox devforum. create the whole  
+  step-by-step instructions including what the devforum post should say and     
+  show to potentially create collaborators to improve on the source code and to 
+   create buy-in for using my API.                                              
+
+⏺ Let me quickly check the require pattern used in the source modules before
+  writing the Rojo config.
+
+  Searched for 3 patterns (ctrl+o to expand)
+⏺ Now I have everything I need. Let me create all the files and write the full
+  guide.
+
+⏺ Write(default.project.json)
+  ⎿  Wrote 57 lines to default.project.json
+       1 {
+       2   "name": "rbx-coreapi",
+       3   "tree": {
+       4     "$className": "Folder",
+       5     "Connection": {
+       6       "$path": "src/Connection.luau"
+       7     },
+       8     "ErrorHandler": {
+       9       "$path": "src/ErrorHandler.luau"
+      10     },
+     … +49 lines (ctrl+o to expand)
+
+⏺ Write(README.md)
+  ⎿  Wrote 113 lines to README.md
+      2 # rbx-coreapi
+      3 A composable reactive kernel for Roblox. Nine `--!strict` Luau mo
+        dules covering the core patterns of structured game development: 
+        chical state machines, and scoped dependency injection.rs, hierar
+      4 
+      5 Each module can be used independently, or together as a cohesive 
+      6 system.
+      7 ---
+      8 
+      9 ## Modules
+     … +127 lines (ctrl+o to expand)
+
+⏺ Write(docs/index.md)
+  ⎿  Wrote 71 lines to docs/index.md
+      2 # rbx-coreapi
+      3 A composable reactive kernel for Roblox — nine typed modules for 
+        signals, state, async tasks, effect runners, hierarchical state m
+        achines, and dependency injection.
+      4 
+      5 ---
+      6 
+      7 ## Modules
+      8 
+      9 ### Foundation
+     … +94 lines (ctrl+o to expand)
+
+⏺ Let me fix the releases link in the README (relative path should be releases,
+  not ../../releases):
+
+⏺ Update(README.md)
+  ⎿  Added 1 line, removed 1 line
+      37  
+      38  ### Option B — Roblox model
+      39  
+      40 -Download `rbx-coreapi.rbxm` from the [Releases page](../../rele
+         -ases) and drag it into `ReplicatedStorage` (or wherever you kee
+         -p shared modules) in Studio.                                   
+      40 +Download `rbx-coreapi.rbxm` from the [Releases page](../../rele
+         +ases/latest) and drag it into `ReplicatedStorage` (or wherever 
+         +you keep shared modules) in Studio.                            
+      41  
+      42  ### Option C — Rojo (if you use it)
+      43  
+
+⏺ Update(README.md)
+  ⎿  Added 1 line, removed 1 line
+      37  
+      38  ### Option B — Roblox model
+      39  
+      40 -Download `rbx-coreapi.rbxm` from the [Releases page](../../rele
+         -ases/latest) and drag it into `ReplicatedStorage` (or wherever 
+         -you keep shared modules) in Studio.                            
+      40 +Download `rbx-coreapi.rbxm` from the Releases tab on GitHub and
+         + drag it into `ReplicatedStorage` (or wherever you keep shared 
+         +modules) in Studio.                                            
+      41  
+      42  ### Option C — Rojo (if you use it)
+      43  
+
+⏺ Now here are the full step-by-step instructions, followed by the DevForum post
+   ready to copy.
+
+  ---
+  Step 1 — Push to GitHub
+
+  gh repo create rbx-coreapi --public --source . --remote origin --push
+
+  Your repo is now live at github.com/your-username/rbx-coreapi. The README and
+  docs/ folder are already in place.
+
+  ---
+  Step 2 — Enable GitHub Pages (documentation site, zero config)
+
+  1. Go to your repo on GitHub → Settings → Pages (left sidebar)
+  2. Under Source, choose Deploy from a branch
+  3. Branch: main, Folder: /docs
+  4. Click Save
+
+  Within a minute the docs are live at
+  https://your-username.github.io/rbx-coreapi/. Each .md file in docs/ becomes a
+   page (/Signal, /Store, etc.). The docs/index.md you now have is the homepage.
+   No build tooling needed — GitHub's built-in Jekyll handles it.
+
+  Update the docs/index.md link that says your-username with your actual GitHub
+  username.
+
+  ---
+  Step 3 — Build the Roblox model (.rbxm)
+
+  With Rojo (recommended — takes 10 seconds):
+
+  rojo build --output rbx-coreapi.rbxm
+
+  The default.project.json maps src/ correctly. The output is a Folder named
+  rbx-coreapi containing all nine modules as children. Users require them as
+  require(path.Signal), require(path.Store), etc. — no redundant .Signal.Signal.
+
+  Without Rojo (manual Studio approach):
+
+  1. In Studio create a Folder named rbx_coreapi
+  2. For the three single-file modules (Connection, ErrorHandler, Scheduler):
+  add a ModuleScript child with that name and paste the .luau file's contents
+  3. For the six folder modules (Signal, Store, Task, Context, Rule, FSM): add a
+   ModuleScript named after the module (source = the main .luau file, e.g.
+  Signal/Signal.luau), then add each _Records.luau, _Types.luau, etc. as child
+  ModuleScripts inside it — they must be direct children since the source uses
+  require(script._Records)
+  4. Select the top-level Folder → File → Export Selection → save as
+  rbx-coreapi.rbxm
+
+  ---
+  Step 4 — Create a GitHub Release
+
+  1. On GitHub → Releases (right sidebar) → Create a new release
+  2. Tag: v0.1.0 (create new tag)
+  3. Title: v0.1.0 — Initial release
+  4. Description: one sentence + link to the DevForum post (add this after
+  posting in Step 5)
+  5. Under Attach binaries, upload rbx-coreapi.rbxm
+  6. Publish release
+
+  ---
+  Step 5 — DevForum post
+
+  Post in Resources → Community Resources
+  (https://devforum.roblox.com/c/resources/community-resources/13).
+
+  Replace every your-username placeholder with your actual GitHub username
+  before posting. The full post text is below — copy it as-is.
+
+  ---
+  ---Title: rbx-coreapi — Typed reactive kernel for Roblox: Signal, Store, FSM, 
+  Task, Rule, and more [Open Source]
+
+  ---
+  rbx-coreapi — Typed reactive kernel for Roblox: Signal, Store, FSM, Task,
+  Rule, and more [Open Source]
+
+  ---
+  POST BODY (copy everything below this line):
+
+  ---
+  If you've ever written a character state machine as a tangle of nested
+  if-chains, had a bug caused by a signal you forgot to disconnect, or written
+  async code that "handles" cancellation with a disconnected boolean flag — this
+   library is for me trying to fix those patterns in a reusable, typed way.
+
+  rbx-coreapi is nine --!strict Luau modules that cover the core primitives of
+  structured game development. They're designed to work together, but every
+  module is independently usable.
+
+  ---
+  What's in it
+
+  ┌──────────────┬───────────────────────────────────────────────────────────┐
+  │    Module    │                       What it does                        │
+  ├──────────────┼───────────────────────────────────────────────────────────┤
+  │              │ Typed event streams. Operators: Map, Filter, Scan,        │
+  │ Signal       │ Debounce, Throttle, MergeMap, SwitchMap, BufferCount, and │
+  │              │  more. Combinators: Merge, Zip, Race, Sequence. Replay    │
+  │              │ windows.                                                  │
+  ├──────────────┼───────────────────────────────────────────────────────────┤
+  │              │ Reactive state containers. Derived stores, batching,      │
+  │ Store        │ undo/redo history, Combine, Match, Snapshot/Restore,      │
+  │              │ Transaction.                                              │
+  ├──────────────┼───────────────────────────────────────────────────────────┤
+  │              │ Single-value async primitive with real cancellation       │
+  │ Task         │ tokens. All, Race, Any, AllSettled, Timeout, Retry (fixed │
+  │              │  or exponential backoff), Sleep, Group.                   │
+  ├──────────────┼───────────────────────────────────────────────────────────┤
+  │              │ Reactive effect runner. Connects a signal to an async     │
+  │ Rule         │ effect through a configurable admission pipeline: guard → │
+  │              │  debounce → throttle → cooldown → concurrency. Four       │
+  │              │ concurrency modes: Exhaust, Merge, Concat, Switch.        │
+  ├──────────────┼───────────────────────────────────────────────────────────┤
+  │              │ Hierarchical state machine. Modes form a parent/child     │
+  │ FSM          │ tree; transitions use the lowest common ancestor          │
+  │              │ algorithm. Mode-scoped Rules, Tasks, and Context layers.  │
+  │              │ History, Snapshot/Restore.                                │
+  ├──────────────┼───────────────────────────────────────────────────────────┤
+  │              │ Scoped dependency injection with typed keys. Child        │
+  │ Context      │ layers, lazy providers, read-only views. Used by FSM and  │
+  │              │ Rule to pass dependencies to callbacks without globals.   │
+  ├──────────────┼───────────────────────────────────────────────────────────┤
+  │              │ The only module that calls task.* or time(). Everything   │
+  │ Scheduler    │ else goes through it. Replaceable driver for testing      │
+  │              │ without real timers.                                      │
+  ├──────────────┼───────────────────────────────────────────────────────────┤
+  │              │ Global callback error routing policy: Throw, Warn,        │
+  │ ErrorHandler │ Swallow, or Collect. One call to SetPolicy changes        │
+  │              │ behavior across all nine modules. Structured ErrorInfo    │
+  │              │ for reporters.                                            │
+  ├──────────────┼───────────────────────────────────────────────────────────┤
+  │ Connection   │ Opaque, single-use cleanup handle returned by every       │
+  │              │ subscription API. Disconnect once, idempotent afterward.  │
+  └──────────────┴───────────────────────────────────────────────────────────┘
+
+  ---
+  Why this instead of rolling your own?
+
+  A few things that come for free:
+
+  Type safety. Every module is --!strict throughout. Generics flow through
+  operators — signal:Map(fn) produces a Signal<ReturnType>, Store.Derive(fn)
+  infers the derived type. You get autocomplete and type errors on misuse.
+
+  Consistent error handling. Callbacks never silently crash or take down the
+  calling thread. Every module wraps callbacks with ErrorHandler.Protect. Switch
+   the global policy once in your test setup —
+  ErrorHandler.SetPolicy(ErrorHandler.Policy.Collect) — and all failures
+  accumulate in a list you can assert on.
+
+  Testable by design. Scheduler accepts a driver override: swap in a synchronous
+   driver in unit tests so Defer runs immediately and Now() returns a fixed
+  time. No task.wait() in tests, no RunService.Heartbeat dependency.
+
+  Real cancellation. Task has first-class cancellation tokens. You pass the
+  token through your async chain; if the task is cancelled, Sleep returns
+  immediately, Await unblocks, and OnCancel callbacks fire. No orphaned threads.
+
+  ---
+  Examples
+
+  Reactive health bar with Store and Signal
+
+  local Store  = require(path.Store)
+  local Signal = require(path.Signal)
+
+  local health   = Store.Value(100)
+  local maxHealth = Store.Const(100)
+
+  -- Derived store — always in sync, no manual updates needed
+  local healthPct = Store.Derive(function()
+      return health:Get() / maxHealth:Get()
+  end)
+
+  -- Subscribe: fires immediately with current value, then on every change
+  healthPct:Subscribe(function(pct)
+      healthBar.Size = UDim2.fromScale(pct, 1)
+  end)
+
+  -- Signal with a filter
+  local damaged = Signal.New()
+  local lethalHits = damaged:Filter(function(amount)
+      return amount >= health:Get()
+  end)
+
+  lethalHits:Connect(function()
+      print("lethal hit — player would die")
+  end)
+
+  damaged:Fire(30)   -- health 100 → 70, bar updates
+  damaged:Fire(80)   -- lethal, fires lethalHits
+
+  ---
+  Async task with cancellation
+
+  local Task = require(path.Task)
+
+  local function loadPlayer(userId: number)
+      return Task.Start(function(token: Task.Token)
+          -- Retry up to 3 times with exponential backoff
+          local data = Task.Retry(function(t)
+              return fetchDataStore(userId, t)
+          end, {
+              Count = 3,
+              Backoff = Task.Backoff.Expo,
+              Base = 0.5,
+          }):Await(token)
+
+          -- Guaranteed to be cancelled if player left mid-load
+          local ok, _ = Task.Sleep(0.3, token)  -- brief transition delay
+          if ok then
+              applyData(data)
+          end
+      end)
+  end
+
+  local loadTask = loadPlayer(player.UserId)
+
+  -- Clean up if the player leaves before loading finishes
+  player.AncestryChanged:Connect(function()
+      if not player:IsDescendantOf(game) then
+          loadTask:Cancel(Task.Reason.User)
+      end
+  end)
+
+  ---
+  Hierarchical state machine with FSM + Rule + Task
+
+  This is where the modules come together. A character controller that reacts to
+   state changes without nested if-chains:
+
+  local FSM  = require(path.FSM)
+  local Rule = require(path.Rule)
+  local Task = require(path.Task)
+  local Store = require(path.Store)
+
+  local health  = Store.Value(100)
+  local stamina = Store.Value(100)
+  local jumped  = Signal.New()
+
+  local fsm = FSM.New({ character = character })
+
+  -- Global guard: any time health hits 0, go to dead — from any sub-state
+  fsm:Mode("alive")
+      :Guard("dead", health:Map(function(h) return h <= 0 end))
+
+  -- alive.idle: the default ground state
+  fsm:Mode("alive.idle")
+      :OnEnter(function(ctx, frame)
+          print("idle, came from:", frame.From)
+      end)
+      :Add(
+          -- A Rule that listens to jump input and runs an async effect
+          Rule.New("JumpOnInput")
+              :On(jumped)
+              :When(stamina:Map(function(s) return s >= 20 end))
+              :Run(function(ctx, _, frame)
+                  stamina:Update(function(s) return s - 20 end)
+                  fsm:Switch("alive.airborne")
+                  return Task.Start(function(token)
+                      Task.Sleep(0.4, token)       -- airborne window
+                      if token:Cancelled() then return end
+                      fsm:Switch("alive.idle")
+                  end)
+              end)
+              -- Exhaust: ignore new jumps while one is in flight
+              :Policy({ Concurrency = Rule.Concurrency.Exhaust })
+      )
+
+  -- alive.airborne: active while in the air
+  fsm:Mode("alive.airborne")
+      :OnEnter(function(ctx, frame)
+          playAnimation("jump")
+          return function() stopAnimation("jump") end  -- cleanup on exit
+      end)
+
+  -- dead: terminal state
+  fsm:Mode("dead")
+      :OnEnter(function(ctx, frame)
+          print("died, was in:", frame.From, "reason:", frame.Reason)
+          showDeathScreen()
+      end)
+
+  fsm:Start("alive.idle")
+
+  -- The JumpOnInput Rule is automatically enabled when alive.idle is active
+  -- and disabled (with in-flight tasks cancelled) when the mode exits.
+  -- health:Map(...) store guard fires a transition the moment health reaches 0.
+
+  ---
+  Getting it
+
+  Model download (drag into Studio):
+  Download rbx-coreapi.rbxm from the GitHub Releases page
+  (https://github.com/your-username/rbx-coreapi/releases).
+
+  Copy the source:
+  Clone or download the repo and drop the src/ folder into your project. Require
+   each module by path.
+
+  GitHub: https://github.com/your-username/rbx-coreapi
+
+  ---
+  Documentation
+
+  Full API reference with detailed parameter tables, return types, worked
+  examples, and Parallel Luau safety notes for all nine modules:
+
+  https://your-username.github.io/rbx-coreapi
+
+  Gotchas are called out inline throughout (e.g. Task.Race doesn't cancel
+  losers, Store.Match retains the previous value for missing keys, Filter's
+  strict == true check).
+
+  ---
+  Looking for collaborators
+
+  This is a first open-source release and I'd genuinely benefit from outside
+  eyes. Specifically:
+
+  Use it and tell me what broke. The best feedback is real-world usage. If you
+  try it in a project and hit an edge case, an ergonomic rough spot, or a gap in
+   the docs, please open an issue. That's more useful than any review I can do
+  in isolation.
+
+  Write examples. The docs cover every API method but have few end-to-end
+  patterns. If you build something with this — an inventory system, a shop UI, a
+   combat manager, a dialogue runner — a working example is worth posting.
+
+  Feedback on naming and API shape. I've iterated on the names, but I'm still
+  too close to the code. If something feels wrong or unintuitive from the
+  outside, say so.
+
+  Potential extensions. Things I have in mind but haven't built: a debug
+  inspector UI that visualizes FSM state and active Rules in real time; a
+  persistence adapter that syncs a Store to DataStoreService; more Signal
+  operators (windowed buffers, GroupBy); integration guides for common
+  frameworks (Knit, Flamework, etc.). If any of these interest you, let's talk.
+
+  Open an issue on GitHub or reply here. I'll respond to everything.
+
+  ---
+  Source, docs, and model download: https://github.com/your-username/rbx-coreapi
+
+  ---
+  END OF POST BODY
+
+  ---
+  After publishing the DevForum post, go back to the GitHub Release and paste
+  the DevForum URL into the release description.
+
+  A few final things to update before posting:
+  - Replace every your-username in the post and in docs/index.md with your real
+  GitHub username
+  - In the README, add the DevForum URL under "Contributing" once the post is
+  live
+  - The model filename in the post assumes rbx-coreapi.rbxm — update if you name
+   it differently
+
+✻ Baked for 7m 13s

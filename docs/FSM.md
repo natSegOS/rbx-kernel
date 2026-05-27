@@ -227,6 +227,8 @@ Requests a transition to `name`. By default deferred via `Scheduler.Defer`. If `
 
 - If `Policy.SingleSwitchPerFrame = true` (default): deferred switches collapse — only the last request per frame fires.
 - If `Policy.SingleSwitchPerFrame = false`: each deferred request fires independently.
+
+**Gotcha (`SingleSwitchPerFrame`):** When `SingleSwitchPerFrame = true` (the default), calling `Switch` multiple times in the same frame results in **only the last target mode being entered** — all earlier requests are silently discarded. This is intentional for UI and input-driven FSMs where rapid changes should settle to the final state, but it means intermediate states are never entered. If every intermediate state must execute, set `SingleSwitchPerFrame = false` or use immediate switches.
 - If called while transitioning: queued per `Policy.Deferral` (`"Queue"` or `"Drop"`).
 - No-ops if `name` is already the current leaf mode.
 
@@ -292,6 +294,8 @@ Yields until the next transition fires on `TransitionSignal`. Must be called fro
 
 Merges `opts` on top of the current policy. Returns `self` for chaining.
 
+**Gotcha:** Policy changes are only valid before `Start`. Calling `fsm:Policy(...)` after `Start` raises immediately. Set all policy options during FSM setup before calling `fsm:Start`.
+
 **Usage errors:** FSM must not be destroyed. Must not be called after `Start`. `opts` must pass `ValidatePolicy`.
 
 ### `fsm:IsStarted(): boolean`
@@ -347,6 +351,8 @@ Returns `self` for chaining.
 
 Registers a callback to run synchronously when the mode is exited. Async exit is not supported — if `fn` returns a Task, it is ignored and `ErrorHandler.Report({ Module = "FSM", Phase = "ExitTaskIgnored" })` is called. Returns `self`.
 
+**Gotcha:** Returning a `Task` from `OnExit` does **not** delay the transition or track the task — the transition completes immediately and the task reference is dropped. If you need async cleanup tied to a mode's lifetime, start the cleanup task in `OnEnter` and cancel it via the mode's task group on exit, or use `mode:Add` to register it.
+
 **Usage errors:** Mode must not be destroyed. `fn` must be a function.
 
 ### `mode:OnUpdate(fn: (ctx: Context.Context<ContextValue>, dt: number, frame: UpdateFrame) -> ()): Mode<ContextValue>`
@@ -362,6 +368,8 @@ Registers a resource scoped to this mode's activation:
 - **Task handle**: added to the mode's task group.
 - **Mode handle**: sets this mode as the parent of the child mode (establishes hierarchy). Raises if the child already has a parent, if a cycle is detected, or if the child belongs to a different FSM.
 - **Function**: a factory `(ctx, frame) -> disposer? | Task?` called on enter (and immediately if already active).
+
+**Gotcha:** If you call `mode:Add(factory)` while the mode is already in the active path, the factory fires **immediately and synchronously** — not on the next enter. This means any disposer it returns is registered for the current activation, not a future one. If this is undesirable, set up the factory before calling `fsm:Start`.
 
 Returns `self`.
 
@@ -412,6 +420,8 @@ Returns `true` if the mode has been destroyed.
 ### `mode:Destroy(): ()`
 
 Removes the mode from its FSM's registry, destroys all attached rules, destroys the task group, and clears all callbacks and guards. Raises if the mode is currently active (still in the active path). Safe to call on already-destroyed modes (no-op).
+
+**Gotcha:** Calling `mode:Destroy()` while the mode (or any of its ancestors) is in the active path raises immediately. To remove a mode at runtime, first switch the FSM out of that mode, then call `Destroy` from a callback registered after the transition completes (e.g., via `fsm:OnTransition`).
 
 **Usage errors:** Mode must not be active when destroyed.
 
@@ -500,6 +510,20 @@ On exit, each mode's name is stored under its parent in `HistoryMap`. `SwitchToH
 - A mode can be used (`:OnEnter` etc.) after `Start` as long as it is not currently active and not destroyed.
 - `Destroy` is idempotent. Calling it while disposing (during another `Destroy`) is a no-op.
 - Mode `Destroy` raises if the mode is currently active.
+
+## Parallel Luau
+
+FSM's internal state — the mode registry, active path, history map, transition queue, and `IsActiveStore` table — is stored in module-level tables. **All FSM API calls must be made from the serial (main-thread) phase.**
+
+`fsm:Switch` by default dispatches via `Scheduler.Defer`. `Scheduler.Defer` is permitted from a parallel phase, but the transition itself executes on the main thread. `opts.Immediate = true` makes the transition synchronous — never call it from a parallel phase, as it would execute mode enter/exit callbacks (which touch DataModel state) from within a parallel coroutine.
+
+`OnUpdate` callbacks are connected to `Scheduler.OnStep` (backed by `RunService.Heartbeat`), which fires on the main thread. No `OnUpdate` callback ever runs in a parallel phase.
+
+`FSM.SetTracer` mutates module-level state and must be called from the serial phase only.
+
+**Gotcha — each Actor has its own FSM module instance:** In a Roblox game using Parallel Luau with Actors, each Actor has an isolated require cache. An FSM created in one Actor cannot be shared with or observed from another Actor. All FSM state, transitions, and mode callbacks are local to the creating Actor.
+
+**Gotcha — deferred `Switch` from a parallel phase:** Calling `fsm:Switch(name)` (non-immediate) from a parallel coroutine is technically permitted because `Scheduler.Defer` is safe from parallel, but the resulting transition reads and writes module-level FSM state on the main thread. If another `Switch` fires before the deferred one executes, `SingleSwitchPerFrame` may collapse both into the later request.
 
 ## Nil behavior
 

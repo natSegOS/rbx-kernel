@@ -122,9 +122,13 @@ Creates a signal that forwards payloads from any of the source signals. Destroyi
 
 Creates a signal that fires a packed array once each source has contributed exactly one payload for the current "round." Slots reset after each fire. Nil payloads are preserved via `.n` field. Each source contributes at most once per round; additional fires before the round completes are discarded.
 
+**Gotcha — duplicate fires per round are silently dropped:** If a signal fires twice in the same round, only the first fire fills its slot; the second is ignored with no warning. If you need every fire, use `Signal.Merge` instead.
+
 ### `Signal.Race<Value>(signals): BaseReadableSignal<Value>`
 
 Creates a signal that forwards payloads from the first source to fire. After the first fire, all other sources are disconnected (the winner remains). Destroying a source before any winner destroys the derived signal.
+
+**Gotcha — sources are not destroyed:** `Race` only disconnects listeners on losing sources; it does not destroy the source signals. If your sources have side-effects (timers, Roblox connections) you must destroy them manually after the race concludes.
 
 ### `Signal.Sequence<Value>(signals, options?): BaseReadableSignal<SequenceResult>`
 
@@ -155,6 +159,8 @@ Fires the signal synchronously. All currently connected listeners receive the pa
 Yields the calling coroutine until the signal fires once, then returns the payload. The resume is deferred via `Scheduler.Defer` to avoid resuming mid-listener-iteration. If the signal is destroyed while waiting, raises `"Signal.Wait: signal destroyed"`.
 
 **Usage errors:** must be called from a yieldable coroutine. Signal must not be destroyed.
+
+**Gotcha — deferred resume means one extra frame:** Because the resume is deferred via `Scheduler.Defer`, `Wait()` yields for at least two frames: the frame in which `Fire` is called, and the deferred frame when the coroutine is resumed. Code that expects synchronous continuation after `Wait()` will be surprised. If you need a synchronous callback, use `Connect` instead.
 
 ### `signal:DisconnectAll(): ()`
 
@@ -211,6 +217,8 @@ Like `MergeMap` but cancels the previous inner subscription on each new source f
 ### `signal:Filter(predicate): BaseReadableSignal<Value>`
 
 Forwards payloads only when `predicate(payload) == true` (exactly `true`, not just truthy). Predicate errors suppress the forwarding.
+
+**Gotcha — strict boolean check:** The predicate must return the literal `true`, not a truthy value. A predicate that returns `1`, `"yes"`, or a non-nil object will be treated as `false` and the payload will be suppressed. This is intentional for type safety with Luau.
 
 ### `signal:Take(count): BaseReadableSignal<Value>`
 
@@ -286,6 +294,14 @@ Derived signals (from operators and combinators) are destroyed when their source
 - `Wait` resumes via `Scheduler.Defer` to avoid resuming inside a listener iteration.
 - Replay deliveries to new listeners are deferred via `Scheduler.Defer` per entry.
 - `After`, `Every`, `Debounce`, `Throttle`, `Delay`, `BufferTime` use `Scheduler.Delay`; handles are cancelled on `Destroy`.
+
+## Parallel Luau
+
+Signal state (listeners, replay buffer, waiter list, fire depth) is stored in module-level tables. **All Signal API calls — `Fire`, `Connect`, `Once`, `Wait`, `Destroy`, and all operator/combinator constructors — must be made from the serial (main-thread) phase.** Calling any of these from a parallel-phase coroutine (`task.desynchronize()`) is not supported and will produce undefined behavior or errors.
+
+`Signal.FromRoblox` connects to a Roblox signal; the resulting kernel signal's `Fire` is invoked from the Roblox event delivery system, which runs on the main thread. The mapper function passed to `FromRoblox` also runs on the main thread.
+
+`Replay` deliveries to new listeners are deferred via `Scheduler.Defer`. In a parallel context, the deferred callback still runs on the main thread when it fires, but the `Connect` call itself must have been made from the main thread first.
 
 ## Nil behavior
 

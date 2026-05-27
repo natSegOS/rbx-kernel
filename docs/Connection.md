@@ -168,10 +168,16 @@ Destroying a connection handle (allowing it to be garbage collected) without cal
 
 `disconnectCallback` may be `nil`. The resulting connection behaves identically to one with a callback except that no cleanup function is stored or invoked on disconnect.
 
+## Parallel Luau
+
+Connection's internal state is stored in a module-level weak-keyed table. All Connection operations — `New`, `Disconnect`, and reading `Connected` — are **not safe to call from a parallel-phase coroutine** (`task.desynchronize()`). The cleanup callback itself may touch DataModel state and will fail if invoked from a parallel worker. Call `Disconnect` only from the serial (main-thread) phase.
+
+The `disconnectCallback` passed to `Connection.New` is called through `ErrorHandler.Protect({ Module = "Connection", Phase = "Disconnect" })`, meaning the **active global `ErrorHandler` policy** applies to its failures. If `Policy.Throw` is active (the default), a cleanup callback that errors will re-throw at the `Disconnect` call site.
+
 ## Not implemented / intentionally omitted
 
 - Reconnect: not supported. Create a new connection instead.
-- GC-triggered cleanup: not guaranteed. Dispose explicitly.
+- GC-triggered cleanup: not guaranteed. Dispose explicitly. Allowing a Connection to be garbage collected without calling `Disconnect` silently leaks any associated subscription.
 - Metatable access: `getmetatable(connection)` returns the protected string `"Connection"` rather than the actual metatable, preventing external introspection.
 - Multiple cleanup callbacks per connection: use a closure to compose multiple cleanup operations.
 
